@@ -8,6 +8,12 @@
 -- que el motor pueda moverlo y las reproduce con el Animator: en loop,
 -- a la velocidad que quieras y de forma independiente por prop.
 --
+-- Las AnimSaves del Animation Editor llegan al cliente en vivo como
+-- KeyframeSequence (el Animator no sabe reproducirlas, pero traen todos
+-- los keyframes dentro): se recorren cuadro a cuadro y sus poses se
+-- escriben en los Motor6D del rig, la misma vía que los bailes de Emotes,
+-- sin asset ni muro de permisos.
+--
 -- Preparar el rig importa: props/45_props ancla TODAS las partes al
 -- importar, y una parte anclada ignora los Motor6D (la animación no se
 -- ve). Aquí se deja anclada solo la raíz y se sueltan las extremidades,
@@ -128,8 +134,12 @@ function UCam.propAnimFindClips(target)
 
     local clips, seen = {}, {}
     for _, desc in ipairs(model:GetDescendants()) do
-        if desc:IsA("Animation") then
-            local id = normalizeId(desc.AnimationId)
+        -- v14.2: las AnimSaves llegan al cliente en vivo como
+        -- KeyframeSequence; entran en la lista igual que las Animation.
+        if desc:IsA("Animation") or desc:IsA("KeyframeSequence") then
+            -- Leer AnimationId en una KeyframeSequence reventaría en cliente:
+            -- solo las Animation lo tienen.
+            local id = desc:IsA("Animation") and normalizeId(desc.AnimationId) or nil
             -- v14.1: las animaciones guardadas en el modelo (carpeta
             -- AnimSaves del Animation Editor) viajan SIN AnimationId: el
             -- clip va embebido en la propia instancia. Descartarlas por no
@@ -138,7 +148,7 @@ function UCam.propAnimFindClips(target)
             if not seen[key] then
                 seen[key] = true
                 local name = desc.Name
-                if name == "" or name == "Animation" then
+                if name == "" or name == "Animation" or name == "KeyframeSequence" then
                     -- Sin nombre útil: usar el contenedor (Idle/, Run/…)
                     local holder = desc.Parent
                     name = (holder and holder.Name ~= "" and holder.Name ~= model.Name)
@@ -306,6 +316,151 @@ function UCam.propAnimRestoreRig(target)
 end
 
 -- ============================================================
+-- REPRODUCTOR DE KEYFRAMESEQUENCE (Motor6D directos)
+-- ============================================================
+
+-- RenderStepped pinta el mismo frame; en el arnés de pruebas no existe y se
+-- usa Heartbeat (misma regla que emotes/01_driver y props/47_modelswap).
+local function stepSignal()
+    local ok, stepped = pcall(function() return UCam.RunService.RenderStepped end)
+    if ok and stepped then return stepped end
+    return UCam.RunService.Heartbeat
+end
+
+--- Aplana el árbol de Poses del keyframe a {nombreDeParte = CFrame}.
+local function flattenPoses(pose, out)
+    for _, child in ipairs(pose:GetChildren()) do
+        if child:IsA("Pose") then
+            out[child.Name] = child.CFrame
+            flattenPoses(child, out)
+        end
+    end
+    return out
+end
+
+local function keyframeFrames(sequence)
+    local frames = {}
+    for _, child in ipairs(sequence:GetChildren()) do
+        if child:IsA("Keyframe") then
+            frames[#frames + 1] = {
+                time = tonumber(child.Time) or 0,
+                poses = flattenPoses(child, {}),
+            }
+        end
+    end
+    table.sort(frames, function(a, b) return a.time < b.time end)
+    return frames
+end
+
+--- Junta por nombre de parte: el Motor6D cuyo Part1 se llama como la pose.
+local function motorsByName(model)
+    local map = {}
+    for _, desc in ipairs(model:GetDescendants()) do
+        if desc:IsA("Motor6D") and desc.Part1 then
+            map[desc.Part1.Name] = desc
+        end
+    end
+    return map
+end
+
+--- Mueve el rig con los keyframes de la secuencia, sin Animator ni asset.
+-- El track fingido expone la misma cara que un AnimationTrack (Stop,
+-- Destroy, AdjustSpeed, Looped, Length, Priority) para que el resto del
+-- módulo (stop, loop, velocidad, estado) funcione sin cambios.
+local function startKeyframePlayer(model, sequence, clipName)
+    local frames = keyframeFrames(sequence)
+    if #frames == 0 then
+        return false, ("La secuencia %s no trae keyframes dentro."):format(clipName)
+    end
+    local length = 0
+    for _, frame in ipairs(frames) do length = math.max(length, frame.time) end
+
+    local allMotors = motorsByName(model)
+    local motors, rest = {}, {}
+    for _, frame in ipairs(frames) do
+        for name in pairs(frame.poses) do
+            local motor = allMotors[name]
+            if motor and not motors[name] then
+                motors[name] = motor
+                rest[motor] = motor.Transform
+            end
+        end
+    end
+    if next(motors) == nil then
+        return false, "Ninguna pose de la secuencia coincide con las juntas del rig."
+    end
+
+    local player = {
+        Length = length,
+        Looped = A.Loop == true,
+        Priority = priorityEnum(A.Priority),
+        speed = A.Speed or 1,
+        elapsed = 0,
+        _rest = rest,
+    }
+    function player:Stop()
+        if self._conn then
+            pcall(function() self._conn:Disconnect() end)
+            self._conn = nil
+        end
+        for motor, transform in pairs(self._rest) do
+            if motor.Parent then
+                pcall(function() motor.Transform = transform end)
+            end
+        end
+        table.clear(self._rest)
+    end
+    function player:Destroy() self:Stop() end
+    function player:AdjustSpeed(value) self.speed = tonumber(value) or self.speed end
+
+    local function step(dt)
+        if not (A._playing[model] and A._playing[model].track == player) then return end
+        local elapsed = player.elapsed + (tonumber(dt) or 0) * player.speed
+        if length > 0 and elapsed >= length then
+            if player.Looped then
+                elapsed = elapsed % length
+            else
+                elapsed = length
+            end
+        end
+        player.elapsed = elapsed
+
+        local i = 1
+        while i < #frames and frames[i + 1].time <= elapsed do i = i + 1 end
+        local a, b = frames[i], frames[i + 1] or frames[i]
+        local span = b.time - a.time
+        local alpha = span > 0 and UCam.clamp((elapsed - a.time) / span, 0, 1) or 0
+
+        for name, motor in pairs(motors) do
+            local ca, cb = a.poses[name], b.poses[name]
+            local target
+            if ca and cb then
+                target = alpha > 0 and ca:Lerp(cb, alpha) or ca
+            else
+                target = ca or cb
+            end
+            if target then pcall(function() motor.Transform = target end) end
+        end
+
+        if not player.Looped and length > 0 and elapsed >= length then
+            UCam.propAnimStop(model)
+        end
+    end
+
+    player._conn = stepSignal():Connect(step)
+    if UCam.trackConnection then UCam.trackConnection(player._conn, "PropAnim:keyframes") end
+
+    A._playing[model] = {
+        track = player, anim = nil, name = clipName, id = nil,
+        model = model, propIndex = propIndexOf(model), started = os.clock(),
+        keyframes = true,
+    }
+    local label = propIndexOf(model)
+    return true, ("▶ %s%s (keyframes por Motor6D)"):format(
+        clipName, label > 0 and (" (prop %02d)"):format(label) or "")
+end
+
+-- ============================================================
 -- REPRODUCCIÓN
 -- ============================================================
 
@@ -361,6 +516,20 @@ function UCam.propAnimPlay(target, clipRef)
             return false, ("Ese modelo no tiene una animación #%d."):format(index)
         end
         id, clipName, clipInstance = clip.id, clip.name, clip.instance
+    end
+
+    -- v14.2: los guardados locales del Animation Editor llegan al cliente en
+    -- vivo como KeyframeSequence; el Animator no las reproduce, así que se
+    -- mueven los Motor6D directamente (sin asset, sin permisos).
+    if clipInstance and clipInstance:IsA("KeyframeSequence") then
+        if A.PrepareRig ~= false then
+            local okRig, info = UCam.propAnimPrepareRig(model)
+            if not okRig then
+                return false, (info and info.error) or "Este modelo no se pudo preparar para animar."
+            end
+        end
+        UCam.propAnimStop(model)
+        return startKeyframePlayer(model, clipInstance, clipName)
     end
 
     local okRig, info = true, nil

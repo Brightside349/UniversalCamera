@@ -2232,6 +2232,56 @@ test("las animaciones guardadas en el modelo (AnimSaves) se listan y suenan", fu
     end)
 end)
 
+test("las AnimSaves con KeyframeSequence suenan moviendo los Motor6D", function()
+    withAnimProps(function()
+        local model, index, root, limb = animProp("RigKfs", {})
+        local motor = limb:GetChildren()[1]
+        local saves = newInstance("Folder")
+        saves.Name = "AnimSaves"
+        saves.Parent = model
+        local seq = newInstance("KeyframeSequence")
+        seq.Name = "BaileKfs"
+        seq.Parent = saves
+        local kfA = newInstance("Keyframe")
+        kfA.Time = 0
+        kfA.Parent = seq
+        local poseA = newInstance("Pose")
+        poseA.Name = "RightHand"
+        poseA.CFrame = CFrame.new(0, 0, 0)
+        poseA.Parent = kfA
+        local kfB = newInstance("Keyframe")
+        kfB.Time = 1
+        kfB.Parent = seq
+        local poseB = newInstance("Pose")
+        poseB.Name = "RightHand"
+        poseB.CFrame = CFrame.new(0, 2, 0)
+        poseB.Parent = kfB
+
+        local clips, msg = UCam.propAnimScanProp(index)
+        eq(#clips, 1, "lista la secuencia: " .. tostring(msg))
+        eq(clips[1].name, "BaileKfs", "conserva el nombre de la secuencia")
+
+        local ok, playMsg = UCam.propAnimPlay(index, 1)
+        truthy(ok, tostring(playMsg))
+        local status = UCam.propAnimStatus(index)
+        eq(status.playing, true, "suena por Motor6D")
+        eq(status.length, 1, "duracion desde el ultimo keyframe")
+
+        fireStepped(0.5)
+        near(motor.Transform.Y, 1, 0.01, "interpola a mitad de camino")
+        fireStepped(0.4)
+        near(motor.Transform.Y, 1.8, 0.01, "llega casi al final")
+        fireStepped(0.2)
+        near(motor.Transform.Y, 0.2, 0.01, "con loop vuelve al principio")
+
+        truthy(UCam.propAnimStop(index), "stop devuelve true")
+        eq(motor.Transform.Y, 0, "restaura el Transform original")
+        fireStepped(0.5)
+        eq(motor.Transform.Y, 0, "parado no escribe mas")
+        eq(UCam.propAnimStatus(index).playing, false, "el estado dice parado")
+    end)
+end)
+
 test("vestir dos props seguidos cambia de modelo sin dejar nada a medias", function()
     withAnimProps(function()
         local modelA = animProp("SkinA", { { "IdleA" } })

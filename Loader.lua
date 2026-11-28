@@ -1,10 +1,10 @@
 -- ============================================================
--- Universal Camera PRO v14.1.2 · Loader
+-- Universal Camera PRO v14.2.0 · Loader
 -- El unico script que se pega en el juego.
 -- Descarga las partes desde GitHub raw y las ejecuta en orden.
 -- ============================================================
 
-local VERSION = "v14.1.2"
+local VERSION = "v14.2.0"
 local TAG = VERSION
 local REF = TAG
 

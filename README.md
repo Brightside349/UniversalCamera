@@ -430,7 +430,7 @@ para filmar tomas de camara.
 - Pruebas headless: 29 (round-trip de los tres packs, muestreo, caché, 404,
   `Transform`/identidad, rig sin juntas, baile sin `Animator`, velocidad y
   bucle en caliente, corte al andar/saltar/morir y cambio de personaje).
-- El Loader apunta al tag `v14.1.2`.
+- El Loader apunta al tag `v14.2.0`.
 
 ### v14
 
@@ -512,7 +512,17 @@ para filmar tomas de camara.
 - El aviso de arranque y el print de consola decían siempre «v13» aunque
   corrieras v14: ahora usan la versión real cargada.
 
-> Version estable: `v14.1.2`.
+### v14.2.0
+
+- El Animador reproduce las `KeyframeSequence` de `AnimSaves`: es lo que llega
+  al cliente en vivo de los guardados locales del Animation Editor (el
+  Animator no sabe reproducirlas). Se recorren sus keyframes cuadro a cuadro y
+  sus poses se escriben en los Motor6D del rig, la misma vía que los packs de
+  bailes de Emotes: sin asset, sin Animator y sin muro de permisos. Loop,
+  velocidad y stop funcionan igual, y al parar cada junta vuelve a su
+  Transform original.
+
+> Version estable: `v14.2.0`.
 >
 > Novedades v11: pestaña 🪑 Props (spawn por ID, mover con cámara, rotar,
 > escalar, snap al suelo, colisión y persistencia), eliminación de opciones
@@ -522,7 +532,7 @@ para filmar tomas de camara.
 
 Pega el contenido de `Loader.lua` en el entorno de ejecucion. El Loader
 descarga las partes de `src/` desde GitHub raw y usa jsDelivr como fallback.
-La version publicada apunta al tag `v14.1.2`.
+La version publicada apunta al tag `v14.2.0`.
 
 Para probar una rama de desarrollo, cambia temporalmente:
 
@@ -533,7 +543,7 @@ local VERSION = "main"
 Para una ejecucion reproducible, conserva un tag:
 
 ```lua
-local VERSION = "v14.1.2"
+local VERSION = "v14.2.0"
 ```
 
 ## Interfaz (v13)
