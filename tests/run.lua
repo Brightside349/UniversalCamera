@@ -2151,7 +2151,8 @@ test("un ID manual se reproduce aunque el modelo no traiga animaciones", functio
         local model, index = animProp("Mesh", {})
         local clips, message = UCam.propAnimScanProp(index)
         eq(#clips, 0, "sin animaciones dentro")
-        truthy(tostring(message):find("no trae animaciones", 1, true), "lo explica: " .. tostring(message))
+        truthy(tostring(message):find("Sin animaciones usables", 1, true), "lo explica: " .. tostring(message))
+        truthy(tostring(message):find("AnimSaves", 1, true), "el aviso incluye el diagnostico: " .. tostring(message))
 
         local ok, msg = UCam.propAnimPlay(index, "rbxassetid://100087556277798")
         truthy(ok, msg)

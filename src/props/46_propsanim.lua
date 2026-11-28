@@ -150,7 +150,18 @@ function UCam.propAnimFindClips(target)
     end
 
     if #clips == 0 then
-        return {}, "Este modelo no trae animaciones dentro (o el asset solo es un mesh)."
+        -- v14.1.1: diagnóstico en el aviso. Si en tu cliente el modelo llega
+        -- sin las Animation (hay entornos que recortan AnimSaves al
+        -- descargar el asset), los números lo dicen en vez de dejarlo en
+        -- misterio: hijos totales, cuántas Animation y si AnimSaves existe.
+        local total, anims, animSaves = 0, 0, false
+        for _, desc in ipairs(model:GetDescendants()) do
+            total = total + 1
+            if desc:IsA("Animation") then anims = anims + 1 end
+            if desc.Name == "AnimSaves" then animSaves = true end
+        end
+        return {}, ("Sin animaciones usables: %d hijos, %d Animation, AnimSaves %s. Si Studio sí las ve pero aquí no, tu entorno las recorta al descargar el asset."):format(
+            total, anims, animSaves and "sí" or "no")
     end
     return clips, ("%d animaciones encontradas."):format(#clips)
 end

@@ -1037,7 +1037,7 @@ function UI.createWindow()
 
     local ok, window = pcall(function()
         return lib:CreateWindow({
-            Title                       = "Universal Camera Pro v13",
+            Title                       = "Universal Camera Pro " .. tostring(UCam.VERSION or "v13"),
             Icon                        = "lucide:clapperboard",
             Author                      = "by Cocoa Feliz",
             Folder                      = "UniversalCameraPro",
