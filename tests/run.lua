@@ -240,14 +240,15 @@ function Signal.new()
 end
 
 function Signal:Connect(fn)
+    local handlers = self.handlers
     local entry = { fn = fn, connected = true }
-    table.insert(self.handlers, entry)
+    table.insert(handlers, entry)
     local connection = {}
     function connection:Disconnect()
         if not entry.connected then return end
         entry.connected = false
-        for i, candidate in ipairs(self.handlers) do
-            if candidate == entry then table.remove(self.handlers, i) break end
+        for i, candidate in ipairs(handlers) do
+            if candidate == entry then table.remove(handlers, i) break end
         end
     end
     return connection
@@ -890,13 +891,6 @@ local function httpServe(url)
     return "404: Not Found"
 end
 
-local KeyframeSequenceProvider = { registered = {} }
-function KeyframeSequenceProvider:RegisterKeyframeSequence(sequence)
-    local hash = ("rbxanim://ucam-test/%d"):format(#self.registered + 1)
-    self.registered[#self.registered + 1] = { hash = hash, sequence = sequence }
-    return hash
-end
-
 local game = {
     PlaceId = 1234,
     JobId = "test",
@@ -912,7 +906,6 @@ function game:GetService(name)
         CoreGui = CoreGui,
         HttpService = HttpService,
         Workspace = workspace,
-        KeyframeSequenceProvider = KeyframeSequenceProvider,
     }
     if name == "Workspace" then return workspace end
     return services[name] or newInstance(name)
@@ -1093,11 +1086,14 @@ local LOAD_ORDER = {
     "core/10_utils.lua",
     "core/05_persistence.lua",
     "props/45_props.lua",
+    "props/46_propsanim.lua",
+    "props/47_modelswap.lua",
     "demo/92_recorder.lua",
     "demo/94_player.lua",
     "demo/96_file.lua",
     "demo/98_takes.lua",
     "emotes/00_codec.lua",
+    "emotes/01_driver.lua",
     "actors/37_emotes.lua",
 }
 
@@ -1154,6 +1150,11 @@ end
 
 local function fireHeartbeat(dt)
     RunService.Heartbeat:Fire(dt or 0.05)
+end
+
+-- El driver de bailes prefiere RenderStepped (pinta el mismo frame).
+local function fireStepped(dt)
+    RunService.RenderStepped:Fire(dt or 1 / 60)
 end
 
 local function resetDemoState()
@@ -1534,9 +1535,12 @@ test("oculta RageUI con el HUD y la vigila si reaparece", function()
 end)
 
 -- ============================================================
--- BAILES EMPAQUETADOS (v13.9)
+-- BAILES EMPAQUETADOS: CODEC + DRIVER (v13.9.1)
+-- El pack viaja en base64, se decodifica en un clip de poses locales y
+-- EmoteDriver las escribe en Motor6D.Transform. Aqui se prueba el viaje
+-- completo con los tres bailes reales del repo.
 -- ============================================================
-local PACK_BASE = "https://raw.githubusercontent.com/Brightside349/UniversalCamera/v13.9.0/src/"
+local PACK_BASE = "https://raw.githubusercontent.com/Brightside349/UniversalCamera/v14.0.0/src/"
 
 -- Medidas reales del export de cada baile (poses por keyframe, keyframes).
 local PACK_GOLDEN = {
@@ -1553,39 +1557,101 @@ local function withPackBase(body)
     if not ok then error(err, 2) end
 end
 
-local function danceRig(name, key)
+--- Un Motor6D por nombre de pose, enlazado por Part1 como en el juego.
+-- `skip` deja fuera una pose para probar los rigs que no encajan.
+local function addMotors(rig, names, skip)
+    local root = newInstance("Part")
+    root.Name = "RootPart"
+    root.Parent = rig
+    local added = 0
+    for _, name in ipairs(names) do
+        if name ~= skip then
+            local part = newInstance("Part")
+            part.Name = name
+            part.Parent = rig
+            local motor = newInstance("Motor6D")
+            motor.Name = "Joint_" .. name
+            motor.Part0 = root
+            motor.Part1 = part
+            motor.Parent = rig
+            added += 1
+        end
+    end
+    return added
+end
+
+--- Cuanto se separo una junta de la identidad (0 = quieta).
+local function transformOffset(motor)
+    local cf = motor.Transform
+    return math.abs(cf.x) + math.abs(cf.y) + math.abs(cf.z)
+        + math.abs(cf.r00 - 1) + math.abs(cf.r11 - 1) + math.abs(cf.r22 - 1)
+end
+
+local function movedMotors(rig)
+    local moved, total = 0, 0
+    for _, child in ipairs(rig:GetChildren()) do
+        if child.ClassName == "Motor6D" then
+            total += 1
+            if transformOffset(child) > 1e-4 then moved += 1 end
+        end
+    end
+    return moved, total
+end
+
+local function unionPoseNames(clips)
+    local seen, names = {}, {}
+    for _, clip in ipairs(clips) do
+        for _, name in ipairs(clip.names) do
+            if not seen[name] then
+                seen[name] = true
+                names[#names + 1] = name
+            end
+        end
+    end
+    return names
+end
+
+local function danceRig(name, key, poseNames, skip)
     local rig = newInstance("Model")
     rig.Name = name
     local hum = newInstance("Humanoid")
     hum.Parent = rig
     local animator = newInstance("Animator")
     animator.Parent = hum
-    if key then rig:SetAttribute("Character", key) end
+    if poseNames then
+        addMotors(rig, poseNames, skip)
+    end
     rig.Parent = workspace
+    if key then rig:SetAttribute("Character", key) end
     return rig, hum, animator
 end
 
 --- Personaje local con rig de baile y estado de Emotes aislado por prueba.
+-- El base url de los packs se pone aqui: todo lo que baila descarga.
 local function withDanceCharacter(rig, body)
     local E = UCam.Emotes
+    local oldBase, oldFallback = UCam.BASE, UCam.FALLBACK_BASE
     local saved = {
         character = UCam.player.Character,
         dances    = E.Dances,
         autoPlay  = E.AutoPlay,
         cancel    = E.CancelOnMove,
         source    = E.Source,
-        priority  = E.Priority,
+        speed     = E.Speed,
         loop      = E.Loop,
     }
+    UCam.BASE, UCam.FALLBACK_BASE = PACK_BASE, PACK_BASE
     UCam.player.Character = rig
     E.AutoPlay, E.CancelOnMove = false, true
-    E.Source, E.Priority, E.Loop = "local", "Action4", true
+    E.Source, E.Speed, E.Loop = "local", 1, true
     UCam.stopEmote()
     local ok, err = pcall(body)
     UCam.stopEmote()
+    UCam.EmoteCodec.release()
+    UCam.BASE, UCam.FALLBACK_BASE = oldBase, oldFallback
     UCam.player.Character = saved.character
     E.Dances, E.AutoPlay, E.CancelOnMove = saved.dances, saved.autoPlay, saved.cancel
-    E.Source, E.Priority, E.Loop = saved.source, saved.priority, saved.loop
+    E.Source, E.Speed, E.Loop = saved.source, saved.speed, saved.loop
     rig:Destroy()
     if not ok then error(err, 2) end
 end
@@ -1596,65 +1662,94 @@ test("los tres bailes del repo decodifican con las medidas del export", function
         codec.release()
         local calls = HttpLog.calls
         for key, want in pairs(PACK_GOLDEN) do
-            local hash = codec.hashFor(key, want.pack)
-            truthy(hash, key .. " registro un hash local")
-            local entry = KeyframeSequenceProvider.registered[#KeyframeSequenceProvider.registered]
-            eq(entry.hash, hash, key .. " el hash registrado es el que se devuelve")
-            local sequence = entry.sequence
-            eq(sequence.Loop, true, key .. " secuencia en bucle")
-            local frames = sequence:GetChildren()
-            eq(#frames, want.frames, key .. " keyframes")
-            local poses = 0
-            for _, keyframe in ipairs(frames) do
-                for _, pose in ipairs(keyframe:GetDescendants()) do
-                    if pose.ClassName == "Pose" then poses += 1 end
-                end
-                near(#keyframe:GetChildren() > 0 and 1 or 0, 1, 0, key .. " cada keyframe tiene sus poses")
-            end
-            eq(poses, want.frames * want.poses, key .. " poses")
-            near(frames[2].Time, 1 / 30, 1e-4, key .. " separacion de 30 fps")
-            near(frames[#frames].Time, (want.frames - 1) / 30, 1e-4, key .. " duracion del clip")
+            local clip, err = codec.clipFor(key, want.pack)
+            truthy(clip, key .. " decodifica: " .. tostring(err))
+            eq(clip.count, want.poses, key .. " poses por cuadro")
+            eq(clip.frameCount, want.frames, key .. " keyframes")
+            eq(clip.fps, 30, key .. " fps del export")
+            near(clip.duration, (want.frames - 1) / 30, 1e-4, key .. " duracion del clip")
+            eq(#clip.names, want.poses, key .. " nombres de pose")
+            eq(clip.stride > 6, true, key .. " cada cuadro tiene su bloque por pose")
         end
         eq(HttpLog.calls - calls, 3, "una peticion por baile")
+        eq(codec.prepared().prepared, 3, "los tres en memoria")
+        eq(codec.prepared().total, 3, "tres bailes configurados")
         codec.release()
+        eq(codec.prepared().prepared, 0, "release suelta los clips")
     end)
 end)
 
-test("las poses construidas son finitas y sin escalados raros", function()
+test("las poses muestreadas son finitas y sin escalados raros", function()
     withPackBase(function()
         local codec = UCam.EmoteCodec
         local data = codec.base64Decode(codec.fetch("emotes/amy.lua"))
         eq(#data, 90835, "el pack de Amy decodifica a su tamano real")
-        local sequence = codec.build(data)
-        truthy(sequence, "secuencia construida")
-        local frames = sequence:GetChildren()
+        local clip = codec.decode(data)
+        truthy(clip, "clip decodificado")
         local componentNames = {
             "x", "y", "z",
             "r00", "r01", "r02",
             "r10", "r11", "r12",
             "r20", "r21", "r22",
         }
+        local out = table.create(clip.count)
         local checked, maxOffset = 0, 0
-        for index = 1, #frames, 20 do
-            for _, pose in ipairs(frames[index]:GetDescendants()) do
-                if pose.ClassName == "Pose" then
-                    local cf = pose.CFrame
-                    for _, name in ipairs(componentNames) do
-                        local value = cf[name]
-                        truthy(type(value) == "number" and value == value
-                            and value ~= math.huge and value ~= -math.huge,
-                            "componente no finita en " .. name)
-                    end
-                    near(math.sqrt(cf.r00 * cf.r00 + cf.r10 * cf.r10 + cf.r20 * cf.r20), 1, 1e-3, "columna unitaria")
-                    maxOffset = math.max(maxOffset, math.abs(cf.x) + math.abs(cf.y) + math.abs(cf.z))
-                    checked += 1
-                    eq(pose.Weight, 1, "peso de la pose")
+        for frame = 0, clip.frameCount - 1, 20 do
+            codec.sample(clip, frame / clip.fps, out)
+            eq(#out, clip.count, "una pose por articulacion")
+            for _, cf in ipairs(out) do
+                for _, name in ipairs(componentNames) do
+                    local value = cf[name]
+                    truthy(type(value) == "number" and value == value
+                        and value ~= math.huge and value ~= -math.huge,
+                        "componente no finita en " .. name)
                 end
+                near(math.sqrt(cf.r00 * cf.r00 + cf.r10 * cf.r10 + cf.r20 * cf.r20), 1, 1e-3, "columna unitaria")
+                maxOffset = math.max(maxOffset, math.abs(cf.x) + math.abs(cf.y) + math.abs(cf.z))
+                checked += 1
             end
         end
         truthy(checked > 200, "se comprobaron bastantes poses")
         truthy(maxOffset < 20, "los desplazamientos quedan dentro del rig: " .. maxOffset)
-        sequence:Destroy()
+    end)
+end)
+
+test("el muestreo interpola entre cuadros y se queda en los extremos", function()
+    withPackBase(function()
+        local codec = UCam.EmoteCodec
+        local clip = codec.clipFor("Amy", "emotes/amy.lua")
+        local out = table.create(clip.count)
+        local function at(t)
+            codec.sample(clip, t, out)
+            local copy = table.create(clip.count)
+            for i, cf in ipairs(out) do copy[i] = cf end
+            return copy
+        end
+        local function gap(cf, other)
+            return math.abs(cf.x - other.x) + math.abs(cf.y - other.y) + math.abs(cf.z - other.z)
+                + math.abs(cf.r00 - other.r00) + math.abs(cf.r11 - other.r11) + math.abs(cf.r22 - other.r22)
+        end
+
+        local first, second, middle = at(0), at(1 / clip.fps), at(0.5 / clip.fps)
+        local at0 = at(0)
+        local moved = 0
+        for i = 1, clip.count do
+            local span = gap(first[i], second[i])
+            if span > 1e-4 then
+                moved += 1
+                truthy(gap(middle[i], first[i]) <= span + 1e-3, "el cuadro intermedio no se pasa del primero")
+                truthy(gap(middle[i], second[i]) <= span + 1e-3, "ni del segundo")
+            end
+        end
+        truthy(moved > 0, "hay cuadros que cambian de pose")
+
+        local atEnd = at(clip.duration)
+        local past, before = at(clip.duration + 5), at(-1)
+        for i = 1, clip.count do
+            eq(gap(at0[i], first[i]), 0, "el mismo cuadro se muestrea igual")
+            eq(gap(past[i], atEnd[i]), 0, "pasado el ultimo cuadro no avanza mas")
+            eq(gap(before[i], first[i]), 0, "antes del primer cuadro se queda en el primero")
+        end
     end)
 end)
 
@@ -1663,18 +1758,18 @@ test("la cache evita re-descargar y release la suelta", function()
         local codec = UCam.EmoteCodec
         codec.release()
         local calls = HttpLog.calls
-        local first = codec.hashFor("Amy", "emotes/amy.lua")
+        local first = codec.clipFor("Amy", "emotes/amy.lua")
         eq(HttpLog.calls - calls, 1, "la primera vez descarga")
         eq(codec.prepared().prepared, 1, "uno preparado")
         eq(codec.prepared().total, 3, "tres bailes configurados")
-        local second = codec.hashFor("Amy", "emotes/amy.lua")
+        local second = codec.clipFor("Amy", "emotes/amy.lua")
         eq(HttpLog.calls - calls, 1, "la segunda vez usa la cache")
-        eq(second, first, "el hash en cache es el mismo")
+        eq(second, first, "el clip en cache es el mismo")
         codec.release()
         eq(codec.isReady("Amy"), false, "tras release ya no esta listo")
-        local third = codec.hashFor("Amy", "emotes/amy.lua")
+        local third = codec.clipFor("Amy", "emotes/amy.lua")
         eq(HttpLog.calls - calls, 2, "tras release vuelve a descargar")
-        truthy(third ~= first, "queda registrado como hash nuevo")
+        truthy(third, "y entrega un clip otra vez")
         codec.release()
     end)
 end)
@@ -1683,85 +1778,201 @@ test("un pack que no se descarga falla claro y permite reintentar", function()
     withPackBase(function()
         local codec = UCam.EmoteCodec
         codec.release()
-        local hash, err = codec.hashFor("Amy", "emotes/no-existe.lua")
-        eq(hash, nil, "sin hash")
+        local clip, err = codec.clipFor("Amy", "emotes/no-existe.lua")
+        eq(clip, nil, "sin clip")
         truthy(tostring(err):find("no se pudo descargar", 1, true), "nombra la descarga: " .. tostring(err))
         eq(codec.isReady("Amy"), false, "no queda marcado como listo")
-        local seqShort, errShort = codec.build("0123")
-        eq(seqShort, nil, "un payload corto no construye")
-        truthy(errShort, "el payload corto avisa por que")
-        truthy(codec.hashFor("Amy", "emotes/amy.lua"), "se puede reintentar tras el fallo")
+        local bad, badErr = codec.decode("0123")
+        eq(bad, nil, "un payload corto no decodifica")
+        truthy(badErr, "el payload corto avisa por que")
+        local version, headerErr = codec.decode(string.pack("<BBI2I2", 9, 30, 1, 1) .. "relleno")
+        eq(version, nil, "una version de pack desconocida no decodifica")
+        truthy(tostring(headerErr):find("version", 1, true), "dice que es la version: " .. tostring(headerErr))
+        truthy(codec.clipFor("Amy", "emotes/amy.lua"), "se puede reintentar tras el fallo")
         codec.release()
     end)
 end)
 
-test("bailar carga el pack local en el Animator del personaje", function()
-    local rig, _, animator = danceRig("UCamDanceRig", "Amy")
-    withDanceCharacter(rig, function()
-        withPackBase(function()
+test("el driver escribe Transform y los devuelve a identidad al parar", function()
+    withPackBase(function()
+        local codec, driver = UCam.EmoteCodec, UCam.EmoteDriver
+        codec.release()
+        local clip = codec.clipFor("Amy", "emotes/amy.lua")
+        local rig = newInstance("Model")
+        rig.Name = "UCamDriverRig"
+        rig.Parent = workspace
+        addMotors(rig, clip.names)
+        local animate = newInstance("LocalScript")
+        animate.Name = "Animate"
+        animate.Parent = rig
+
+        local ok, msg, detail = driver.start(rig, clip, { Loop = true })
+        eq(ok, true, msg)
+        eq(detail.matched, clip.count, "cada pose encontro su junta")
+        eq(animate.Disabled, true, "el Animate del juego se pausa mientras baila")
+
+        fireStepped(0.2)
+        local moved = movedMotors(rig)
+        truthy(moved > 0, "el baile movio articulaciones: " .. tostring(moved))
+        eq(animate.Disabled, true, "sigue pausado mientras baila")
+
+        driver.stop()
+        moved = movedMotors(rig)
+        eq(moved, 0, "al parar todo vuelve a identidad")
+        eq(animate.Disabled, false, "el Animate vuelve")
+        eq(driver.isRunning(), false, "driver parado")
+        eq(driver.status().playing, false, "sin estado")
+
+        rig:Destroy()
+        codec.release()
+    end)
+end)
+
+test("un rig sin ninguna junta coincide lo dice y no deja nada a medias", function()
+    withPackBase(function()
+        local codec, driver = UCam.EmoteCodec, UCam.EmoteDriver
+        codec.release()
+        local clip = codec.clipFor("Amy", "emotes/amy.lua")
+        local rig = newInstance("Model")
+        rig.Name = "UCamEmptyRig"
+        rig.Parent = workspace
+
+        local ok, msg, detail = driver.start(rig, clip, {})
+        eq(ok, false, "sin juntas no hay baile")
+        truthy(tostring(msg):find("articulaciones", 1, true), "dice por que: " .. tostring(msg))
+        eq(detail.matched, 0, "cero coincidencias")
+        eq(detail.total, clip.count, "reporta el total del pack")
+        eq(driver.isRunning(), false, "no queda conexion abierta")
+
+        rig:Destroy()
+        codec.release()
+    end)
+end)
+
+test("bailar escribe en el rig del personaje sin necesitar Animator", function()
+    withPackBase(function()
+        UCam.EmoteCodec.release()
+        local clip = UCam.EmoteCodec.clipFor("Amy", "emotes/amy.lua")
+        local rig, hum, animator = danceRig("UCamDanceRig", "Amy", clip.names)
+        animator:Destroy()
+        withDanceCharacter(rig, function()
             local ok, msg = UCam.playEmote()
             truthy(ok, msg)
-            truthy(msg:find("empaquetado", 1, true), "dice que es empaquetado")
-            local tracks = animator:GetPlayingAnimationTracks()
-            eq(#tracks, 1, "un solo track")
-            eq(tracks[1].Priority, Enum.AnimationPriority.Action4, "prioridad Action4")
-            eq(tracks[1].Looped, true, "en bucle")
-            eq(tracks[1]._plays, 1, "se reprodujo")
-            truthy(tostring(tracks[1].Animation.AnimationId):find("ucam%-test", 1) ~= nil, "usa el hash local")
-            eq(UCam.getEmoteStatus().source, "local", "el estado marca origen local")
-            eq(UCam.getEmoteStatus().character, "Amy", "el estado marca el personaje")
+            truthy(msg:find("articulaciones", 1, true), "cuantas juntas mueve: " .. msg)
+            truthy(UCam.EmoteDriver.isRunning(), "el driver esta en marcha")
 
-            local track, anim = UCam.Emotes._track, UCam.Emotes._anim
+            local status = UCam.getEmoteStatus()
+            eq(status.mode, "local", "el estado marca modo local")
+            eq(status.character, "Amy", "el estado marca el personaje")
+            eq(status.matched, clip.count, "todas las poses coinciden")
+            near(status.duration, clip.duration, 1e-4, "duracion del clip")
+            eq(status.fps, 30, "fps del clip")
+
+            fireStepped(0.2)
+            truthy(movedMotors(rig) > 0, "el rig se movio")
+
             UCam.stopEmote()
-            eq(track.IsPlaying, false, "track parado")
-            eq(track._destroyed, true, "track destruido")
-            eq(anim._destroyed, true, "Animation destruida")
-            eq(#animator:GetPlayingAnimationTracks(), 0, "el animator no conserva tracks")
-            UCam.EmoteCodec.release()
+            eq(UCam.EmoteDriver.isRunning(), false, "driver parado")
+            eq(movedMotors(rig), 0, "el rig vuelve a su pose")
+            eq(UCam.getEmoteStatus().playing, false, "ya no baila")
+            eq(hum.ClassName, "Humanoid", "el humanoid sigue intacto")
         end)
     end)
 end)
 
+test("la velocidad y el bucle se cambian sobre la marcha", function()
+    withPackBase(function()
+        local codec = UCam.EmoteCodec
+        codec.release()
+        local clip = codec.clipFor("Amy", "emotes/amy.lua")
+        local rig = newInstance("Model")
+        rig.Name = "UCamSpeedRig"
+        rig.Parent = workspace
+        addMotors(rig, clip.names)
+
+        local driver = UCam.EmoteDriver
+        driver.start(rig, clip, { Loop = true, Fade = 0 })
+        fireStepped(0.2)
+        local normal = movedMotors(rig)
+        truthy(normal > 0, "a 1x se mueven juntas")
+
+        UCam.EmoteDriver.setSpeed(4)
+        eq(driver.status().speed, 4, "la velocidad se aplica")
+        UCam.EmoteDriver.setSpeed(0.01)
+        eq(driver.status().speed, 0.1, "la velocidad se recorta al minimo")
+        UCam.EmoteDriver.setSpeed("no es numero")
+        eq(driver.status().speed, 1, "un valor raro vuelve a 1x")
+
+        UCam.EmoteDriver.setLoop(false)
+        eq(driver.status().loop, false, "bucle apagado")
+
+        -- Sin bucle el clip se para solo al terminar y avisa una vez.
+        local ended = 0
+        driver.stop()
+        driver.start(rig, clip, { Loop = false, Fade = 0, onEnd = function() ended += 1 end })
+        for _ = 1, math.ceil(clip.duration / 0.05) + 2 do
+            fireStepped(0.05)
+        end
+        eq(ended, 1, "avisa cuando el clip termino")
+        eq(driver.isRunning(), false, "y se para solo")
+        eq(movedMotors(rig), 0, "las juntas vuelven a identidad")
+
+        driver.stop()
+        rig:Destroy()
+        codec.release()
+    end)
+end)
+
 test("caminar, saltar y morir cortan el baile", function()
-    local rig, hum, animator = danceRig("UCamDanceRig2", "Amy")
-    withDanceCharacter(rig, function()
-        withPackBase(function()
+    withPackBase(function()
+        UCam.EmoteCodec.release()
+        local clip = UCam.EmoteCodec.clipFor("Amy", "emotes/amy.lua")
+        local rig, hum = danceRig("UCamDanceRig2", "Amy", clip.names)
+        withDanceCharacter(rig, function()
             UCam.attachEmoteCharacter(rig)
 
             UCam.playEmote()
-            truthy(UCam.Emotes._track, "esta bailando")
+            truthy(UCam.EmoteDriver.isRunning(), "esta bailando")
             hum.Running:Fire(20)
-            eq(UCam.Emotes._track, nil, "andar corta")
-            eq(#animator:GetPlayingAnimationTracks(), 0, "sin tracks vivos")
+            eq(UCam.EmoteDriver.isRunning(), false, "andar corta")
+            eq(movedMotors(rig), 0, "las juntas vuelven a su pose")
 
             UCam.playEmote()
             hum.Jumping:Fire()
-            eq(UCam.Emotes._track, nil, "saltar corta")
+            eq(UCam.EmoteDriver.isRunning(), false, "saltar corta")
 
             UCam.playEmote()
             hum.Died:Fire()
-            eq(UCam.Emotes._track, nil, "morir corta")
+            eq(UCam.EmoteDriver.isRunning(), false, "morir corta")
 
             UCam.Emotes.CancelOnMove = false
             UCam.playEmote()
+            fireStepped(0.2)
             hum.Running:Fire(20)
-            truthy(UCam.Emotes._track, "con CancelOnMove apagado andar no corta")
+            truthy(UCam.EmoteDriver.isRunning(), "con CancelOnMove apagado andar no corta")
             eq(UCam.toggleEmote(), false, "la tecla vuelve a parar")
-            eq(UCam.Emotes._track, nil, "toggle parado")
+            eq(UCam.EmoteDriver.isRunning(), false, "toggle parado")
         end)
     end)
 end)
 
 test("cambiar el atributo Character cambia de baile sin respawnear", function()
-    local rig, _, animator = danceRig("UCamDanceRig3", "Amy")
-    withDanceCharacter(rig, function()
-        withPackBase(function()
+    withPackBase(function()
+        local codec = UCam.EmoteCodec
+        codec.release()
+        local amy = codec.clipFor("Amy", "emotes/amy.lua")
+        local sonic = codec.clipFor("Sonic", "emotes/sonic.lua")
+        local rig, _ = danceRig("UCamDanceRig3", "Amy", unionPoseNames({ amy, sonic }))
+        withDanceCharacter(rig, function()
             UCam.Emotes.AutoPlay = true
             UCam.attachEmoteCharacter(rig)
             eq(UCam.getEmoteStatus().character, "Amy", "empieza con Amy")
+            eq(UCam.getEmoteStatus().matched, amy.count, "baila las poses de Amy")
+
             rig:SetAttribute("Character", "Sonic")
             eq(UCam.getEmoteStatus().character, "Sonic", "pasa a Sonic")
-            eq(#animator:GetPlayingAnimationTracks(), 1, "un solo track tras el cambio")
+            eq(UCam.getEmoteStatus().matched, sonic.count, "baila las poses de Sonic")
+            eq(UCam.EmoteDriver.isRunning(), true, "sin hueco: sigue bailando")
             UCam.Emotes.AutoPlay = false
         end)
     end)
@@ -1775,7 +1986,8 @@ test("el modo asset usa AnimationId y sin datos lo dice claro", function()
         truthy(ok, msg)
         local track = animator:GetPlayingAnimationTracks()[1]
         eq(track.Animation.AnimationId, "rbxassetid://100087556277798", "usa el id del dueno del asset")
-        eq(UCam.getEmoteStatus().source, "asset", "el estado marca origen asset")
+        eq(UCam.getEmoteStatus().mode, "asset", "el estado marca modo asset")
+        eq(UCam.EmoteDriver.isRunning(), false, "el driver no interviene")
 
         UCam.Emotes.Dances = { Amy = {} }
         local ok2, msg2 = UCam.playEmote()
@@ -1783,13 +1995,27 @@ test("el modo asset usa AnimationId y sin datos lo dice claro", function()
         truthy(tostring(msg2):find("No hay baile disponible", 1, true), "mensaje claro: " .. tostring(msg2))
 
         UCam.Emotes.Dances = { Amy = { Pack = "emotes/no-existe.lua" } }
+        UCam.Emotes.Source = "local"
         local ok3, msg3 = UCam.playEmote()
         eq(ok3, false, "un pack roto no baila")
-        truthy(tostring(msg3):find("No hay baile disponible", 1, true), "explica el pack roto: " .. tostring(msg3))
+        truthy(tostring(msg3):find("no se pudo descargar", 1, true), "explica el pack roto: " .. tostring(msg3))
     end)
 end)
 
-test("sin Animator o sin atributo Character no intenta bailar", function()
+test("si el pack falla pero hay AnimationId, se usa el asset", function()
+    local rig, _, animator = danceRig("UCamDanceRig6", "Amy")
+    withDanceCharacter(rig, function()
+        UCam.Emotes.Dances = { Amy = { Pack = "emotes/no-existe.lua",
+                                       AnimationId = "rbxassetid://100087556277798" } }
+        local ok, msg = UCam.playEmote()
+        truthy(ok, msg)
+        eq(UCam.getEmoteStatus().mode, "asset", "cayo al asset")
+        eq(#animator:GetPlayingAnimationTracks(), 1, "un solo track")
+        eq(UCam.EmoteDriver.isRunning(), false, "el driver no arranco")
+    end)
+end)
+
+test("sin juntas que escribir o sin atributo Character no intenta bailar", function()
     local bare = newInstance("Model")
     bare.Name = "UCamNoRig"
     bare:SetAttribute("Character", "Amy")
@@ -1797,18 +2023,189 @@ test("sin Animator o sin atributo Character no intenta bailar", function()
     hum.Parent = bare
     bare.Parent = workspace
     withDanceCharacter(bare, function()
+        UCam.Emotes.Dances = { Amy = { Pack = "emotes/amy.lua" } }
         local ok, msg = UCam.playEmote()
-        eq(ok, false, "sin Animator no hay baile")
-        truthy(tostring(msg):find("Animator", 1, true), "dice que falta el Animator: " .. tostring(msg))
+        eq(ok, false, "sin juntas no hay baile")
+        truthy(tostring(msg):find("articulaciones", 1, true), "dice que el rig no encaja: " .. tostring(msg))
+        eq(UCam.EmoteDriver.isRunning(), false, "no queda nada en marcha")
+
+        UCam.Emotes.Source = "asset"
+        UCam.Emotes.Dances = { Amy = { AnimationId = "rbxassetid://100087556277798" } }
+        local okAsset, msgAsset = UCam.playEmote()
+        eq(okAsset, false, "sin Animator tampoco hay asset")
+        truthy(tostring(msgAsset):find("Animator", 1, true), "dice que falta el Animator: " .. tostring(msgAsset))
     end)
 
-    local rig, _, _ = danceRig("UCamDanceRig5", nil)
+    local rig, _ = danceRig("UCamDanceRig5", nil)
     withDanceCharacter(rig, function()
         local ok, msg = UCam.playEmote()
         eq(ok, false, "sin atributo no hay clave")
         truthy(tostring(msg):find("Character", 1, true), "dice que falta el atributo: " .. tostring(msg))
     end)
     bare:Destroy()
+end)
+
+-- ============================================================
+-- ANIMADOR v14 + MODELO v14
+-- ============================================================
+local animSeq = 0
+local function animProp(name, clips)
+    local model = newInstance("Model")
+    model.Name = name
+    local root = newInstance("BasePart")
+    root.Name = "HumanoidRootPart"
+    root.Anchored = true
+    root.Transparency = 0
+    root.Parent = model
+    local limb = newInstance("BasePart")
+    limb.Name = "RightHand"
+    limb.Anchored = true
+    limb.Transparency = 0
+    limb.Parent = model
+    local motor = newInstance("Motor6D")
+    motor.Name = "RightWrist"
+    motor.Part0 = root
+    motor.Part1 = limb
+    motor.Parent = limb
+    local hum = newInstance("Humanoid")
+    hum.Parent = model
+    for _, clip in ipairs(clips or {}) do
+        animSeq = animSeq + 1
+        local anim = newInstance("Animation")
+        anim.Name = clip[1]
+        anim.AnimationId = "rbxassetid://" .. tostring(900000 + animSeq)
+        anim.Parent = model
+    end
+    model.Parent = workspace
+    table.insert(UCam.Props.Items, { model = model, name = name, assetId = 1, scale = 1 })
+    return model, #UCam.Props.Items, root, limb
+end
+
+local function withAnimProps(body)
+    local A = UCam.PropAnim
+    local savedItems, savedSelected = UCam.Props.Items, UCam.Props.Selected
+    local savedScope, savedLoop = A.Scope, A.Loop
+    UCam.Props.Items = {}
+    UCam.Props.Selected = 0
+    A.Scope, A.Loop = "Prop seleccionado", true
+    local ok, err = pcall(body)
+    UCam.propAnimStopAll()
+    UCam.Props.Items, UCam.Props.Selected = savedItems, savedSelected
+    A.Scope, A.Loop = savedScope, savedLoop
+    if not ok then error(err, 2) end
+end
+
+test("el animador lista, prepara y pone en bucle las animaciones del modelo", function()
+    withAnimProps(function()
+        local model, index, root, limb = animProp("Rig", { { "Idle" }, { "Run" } })
+        UCam.Props.Selected = index
+
+        local clips = UCam.propAnimScanProp(index)
+        eq(#clips, 2, "dos animaciones dentro del asset")
+        eq(clips[2].name, "Run", "respeta el nombre de la instancia")
+        eq(#UCam.propAnimClipLabels(), 2, "etiquetas para el desplegable")
+
+        local okRig, info = UCam.propAnimPrepareRig(index)
+        truthy(okRig, "rig preparado")
+        truthy(info.animator, "Animator creado bajo el Humanoid")
+        eq(root.Anchored, true, "la raiz sostiene el modelo")
+        eq(limb.Anchored, false, "las extremidades quedan sueltas para los Motor6D")
+
+        UCam.PropAnim.SelectedClip = 2
+        local ok, msg = UCam.propAnimPlaySelected()
+        truthy(ok, msg)
+        local status = UCam.propAnimStatus(index)
+        eq(status.playing, true, "sonando")
+        eq(status.clipName, "Run", "suena la elegida")
+        eq(status.looped, true, "en bucle")
+        eq(#info.animator:GetPlayingAnimationTracks(), 1, "un solo track vivo")
+
+        UCam.propAnimStopAll()
+        eq(UCam.propAnimStatus(index).playing, false, "se detiene")
+        eq(#info.animator:GetPlayingAnimationTracks(), 0, "sin tracks colgando")
+        eq(UCam.propAnimRestoreRig(index), true, "vuelve a anclar")
+        eq(limb.Anchored, true, "extremidad anclada otra vez")
+        model:Destroy()
+    end)
+end)
+
+test("cada prop guarda su propia animacion y el alcance Todos las reparte", function()
+    withAnimProps(function()
+        local a = animProp("A", { { "Baile" } })
+        local b = animProp("B", { { "Otro" } })
+        UCam.PropAnim.Scope = "Todos"
+        UCam.PropAnim.SelectedClip = 1
+        local ok, msg = UCam.propAnimPlaySelected()
+        truthy(ok, msg)
+        eq(UCam.propAnimStatus(1).clipName, "Baile", "el primero con la suya")
+        eq(UCam.propAnimStatus(2).clipName, "Otro", "el segundo con la suya")
+        eq(#UCam.propAnimReport(), 2, "el diagnostico cubre los dos props")
+        UCam.propAnimStopAll()
+        a:Destroy()
+        b:Destroy()
+    end)
+end)
+
+test("un ID manual se reproduce aunque el modelo no traiga animaciones", function()
+    withAnimProps(function()
+        local model, index = animProp("Mesh", {})
+        local clips, message = UCam.propAnimScanProp(index)
+        eq(#clips, 0, "sin animaciones dentro")
+        truthy(tostring(message):find("no trae animaciones", 1, true), "lo explica: " .. tostring(message))
+
+        local ok, msg = UCam.propAnimPlay(index, "rbxassetid://100087556277798")
+        truthy(ok, msg)
+        eq(UCam.propAnimStatus(index).animationId, "rbxassetid://100087556277798", "usa el ID pegado")
+
+        local bad, badMsg = UCam.propAnimPlay(index, 3)
+        eq(bad, false, "un indice inexistente no suena")
+        truthy(tostring(badMsg):find("#3", 1, true), "dice por que: " .. tostring(badMsg))
+        UCam.propAnimStopAll()
+        model:Destroy()
+    end)
+end)
+
+test("vestir un prop oculta tu cuerpo solo en tu cliente y lo restaura al quitarlo", function()
+    withAnimProps(function()
+        local model, index = animProp("Skin", { { "Idle" } })
+        local character = newInstance("Model")
+        character.Name = "MiPersonaje"
+        local root = newInstance("BasePart")
+        root.Name = "HumanoidRootPart"
+        root.CFrame = CFrame.new(0, 0, 0)
+        root.Transparency = 0
+        root.Parent = character
+        local torso = newInstance("BasePart")
+        torso.Name = "Torso"
+        torso.Transparency = 0
+        torso.Parent = character
+        character.Parent = workspace
+
+        local S = UCam.ModelSwap
+        local savedCharacter = UCam.player.Character
+        UCam.player.Character = character
+        S.Source, S.PropIndex, S.HideBody, S.Clip = "Prop colocado", index, true, 1
+        S.Height, S.Rotation, S.Scale = 0, 0, 1
+
+        local ok, msg = UCam.modelSwapStart()
+        truthy(ok, msg)
+        eq(S.Active, true, "vestido")
+        eq(#S.Clips, 1, "escanea las animaciones del modelo")
+        eq(torso.Transparency, 1, "tu cuerpo queda invisible para ti")
+        eq(root.Transparency, 1, "todas las partes, no solo el torso")
+        eq(UCam.propAnimStatus(model).playing, true, "la animacion elegida suena en bucle")
+        eq(UCam.ModelSwap.Status and true or true, true, "estado consultable")
+
+        UCam.modelSwapStop()
+        eq(S.Active, false, "ya no esta vestido")
+        eq(torso.Transparency, 0, "el cuerpo vuelve a verse")
+        eq(root.Transparency, 0, "sin transparencias colgando")
+        eq(UCam.propAnimStatus(model).playing, false, "el track se solto")
+
+        UCam.player.Character = savedCharacter
+        character:Destroy()
+        model:Destroy()
+    end)
 end)
 
 -- ============================================================

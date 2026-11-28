@@ -35,152 +35,111 @@ function UCam.getCharacterHead(char)
     return nil
 end
 
-local function initSpectateYawFromCharacter(char)
-    local hrp = UCam.getCharacterRoot(char)
-    if not hrp then return end
-    local look = hrp.CFrame.LookVector
-    UCam.Spectate.Yaw = math.atan2(-look.X, -look.Z)
-end
-
 -- ============================================================
 -- CALCULO DE CFrame segun el modo
 -- ============================================================
+-- v14: Distancia, Altura y el ratón (Yaw/Pitch) valen ahora para TODOS los
+-- estilos. Antes "Sobre hombro" tenía la distancia (4) y la altura (1.8)
+-- escritas a mano, Dolly lateral y Steadicam ignoraban el ratón por
+-- completo y Dron aéreo / Contrapicado solo usaban el Yaw.
+--
+-- Cada estilo conserva su encuadre característico con un factor propio sobre
+-- la Distancia/Altura del usuario (con los valores por defecto el resultado es
+-- el mismo que antes). Yaw/Pitch son un desplazamiento sobre la orientación
+-- BASE del estilo: la del personaje en los que le siguen, el ángulo de la
+-- órbita automática en los cinemáticos y el mundo en los aéreos.
+UCam.SPECTATE_DIST_RANGE = { 2, 60 }
+
+-- Posición orbital alrededor del objetivo. vertRadius permite que el pitch
+-- tenga recorrido en estilos muy altos y de radio corto (el dron).
+local function orbitAround(targetPos, yaw, pitch, radius, height, vertRadius)
+    pitch = UCam.clamp(pitch or 0, math.rad(-80), math.rad(80))
+    local flat = radius * math.cos(pitch)
+    local rise = (vertRadius or radius) * math.sin(pitch)
+    return targetPos + Vector3.new(math.sin(yaw) * flat, rise + height, math.cos(yaw) * flat)
+end
+
+-- CFrame.lookAt degenera si la cámara queda encima del punto de mira.
+local function safeLook(camPos, lookAt)
+    if (camPos - lookAt).Magnitude < 0.5 then
+        camPos = camPos + Vector3.new(0, 0.5, 0.5)
+    end
+    return CFrame.lookAt(camPos, lookAt), lookAt
+end
+
+-- Dirección horizontal hacia la que mira una cámara colocada en `yaw`.
+local function aimDir(yaw)
+    return Vector3.new(-math.sin(yaw), 0, -math.cos(yaw))
+end
+
+-- Devuelve CFrame, puntoDeMira. El punto de mira lo necesita el anti-clip
+-- para no reencuadrar a su bola y destruir el plano del estilo.
 local function computeSpectateCFrame(char)
     local hrp = UCam.getCharacterRoot(char)
     if not hrp then return nil end
 
+    local S       = UCam.Spectate
     local head    = UCam.getCharacterHead(char)
     local rootPos = hrp.Position
     local rootCF  = hrp.CFrame
+    local dist    = S.Distance
+    local height  = S.Height
+    local yawOff  = S.Yaw or 0
+    local pitch   = S.Pitch or 0
+    local rootYaw = math.atan2(-rootCF.LookVector.X, -rootCF.LookVector.Z)
+    local focus   = rootPos + Vector3.new(0, 1.5, 0)
 
-    if UCam.Spectate.Mode == "Primera persona" then
+    if S.Mode == "Primera persona" then
         if head then
-            return head.CFrame * CFrame.new(0, 0.2, 0)
-        else
-            return rootCF * CFrame.new(0, 1.5, 0)
+            return head.CFrame * CFrame.new(0, 0.2, 0), head.Position
         end
-    elseif UCam.Spectate.Mode == "Tercera persona" then
-        local dist    = UCam.Spectate.Distance
-        local h       = UCam.Spectate.Height
-        local yaw     = UCam.Spectate.Yaw
-        local pitch   = UCam.clamp(UCam.Spectate.Pitch, math.rad(-60), math.rad(60))
+        return rootCF * CFrame.new(0, 1.5, 0), rootPos + Vector3.new(0, 1.5, 0)
 
-        local hDist   = dist * math.cos(pitch)
-        local offsetX = hDist * math.sin(yaw)
-        local offsetY = dist * math.sin(pitch) + h
-        local offsetZ = hDist * math.cos(yaw)
+    elseif S.Mode == "Tercera persona" then
+        return safeLook(orbitAround(rootPos, rootYaw + yawOff, pitch, dist, height), focus)
 
-        local camPos  = rootPos + Vector3.new(offsetX, offsetY, offsetZ)
-        local lookAt  = rootPos + Vector3.new(0, 1.5, 0)
+    elseif S.Mode == "Cinematico" then
+        local t = os.clock() * 0.35 + yawOff
+        return safeLook(orbitAround(rootPos, t, pitch, dist, height), focus)
 
-        if (camPos - lookAt).Magnitude < 0.5 then
-            camPos = camPos + Vector3.new(0, 0.5, 0.5)
-        end
+    elseif S.Mode == "Sobre hombro" then
+        local shoulder = S.Shoulder or {}
+        local side     = shoulder.Side == "Izquierdo" and -1 or 1
+        local lateral  = (shoulder.Offset or 1.5) * side
+        local aim      = rootYaw + yawOff
+        local camPos   = orbitAround(rootPos, aim, pitch, dist * 0.4, height * 0.6, dist)
+            + rootCF.RightVector * lateral
+        return safeLook(camPos, focus + aimDir(aim) * 10)
 
-        return CFrame.lookAt(camPos, lookAt)
-    elseif UCam.Spectate.Mode == "Cinematico" then
-        local t      = os.clock() * 0.35
-        local dist   = UCam.Spectate.Distance
-        local h      = UCam.Spectate.Height
-        local camPos = rootPos + Vector3.new(
-            math.sin(t) * dist,
-            h,
-            math.cos(t) * dist
-        )
-        local lookAt = rootPos + Vector3.new(0, 1.5, 0)
-        if (camPos - lookAt).Magnitude < 0.5 then
-            camPos = camPos + Vector3.new(0, 0.5, 0.5)
-        end
-        return CFrame.lookAt(camPos, lookAt)
-    elseif UCam.Spectate.Mode == "Sobre hombro" then
-        local rootYaw    = math.atan2(-rootCF.LookVector.X, -rootCF.LookVector.Z)
-        local dist       = 4
-        local camPos     = rootPos
-            + Vector3.new(math.sin(rootYaw) * dist, 1.8, math.cos(rootYaw) * dist)
-            + rootCF.RightVector * 1.5
+    elseif S.Mode == "Dron aereo" then
+        local bobY   = math.sin(os.clock() * 0.6)
+        local camPos = orbitAround(rootPos, yawOff, pitch, dist * 0.3, 8 + height + bobY, dist)
+        return safeLook(camPos, rootPos + Vector3.new(0, 1, 0))
 
-        local lookTarget = rootPos + rootCF.LookVector * 10 + Vector3.new(0, 1.5, 0)
+    elseif S.Mode == "Contrapicado" then
+        local camPos = orbitAround(rootPos, yawOff, pitch, dist * 0.5, height * 0.3 - 1.4, dist * 0.5)
+        return safeLook(camPos, rootPos + Vector3.new(0, 2.5, 0))
 
-        if (camPos - lookTarget).Magnitude < 0.5 then
-            camPos = camPos + Vector3.new(0, 0.5, 0.5)
-        end
-        return CFrame.lookAt(camPos, lookTarget)
+    elseif S.Mode == "Dolly lateral" then
+        local aim  = rootYaw + yawOff
+        local side = aim + math.rad(90)
+        local sway = math.sin(os.clock() * 0.3) * 3
+        local camPos = orbitAround(rootPos, side, pitch, dist, height) + rootCF.LookVector * sway
+        return safeLook(camPos, focus + aimDir(aim) * 4)
 
-    elseif UCam.Spectate.Mode == "Dron aereo" then
-        local dist   = UCam.Spectate.Distance
-        local h      = math.max(UCam.Spectate.Height, 8)
-        local yaw    = UCam.Spectate.Yaw
-        local bobY   = math.sin(os.clock() * 0.6) * 1.0
-        local camPos = rootPos + Vector3.new(
-            math.sin(yaw) * dist * 0.3,
-            h + bobY,
-            math.cos(yaw) * dist * 0.3
-        )
-        local lookAt = rootPos + Vector3.new(0, 1, 0)
-        if (camPos - lookAt).Magnitude < 0.5 then
-            camPos = camPos + Vector3.new(0, 1, 0)
-        end
-        return CFrame.lookAt(camPos, lookAt)
+    elseif S.Mode == "Orbita dinamica" then
+        local t       = os.clock() * 0.4 + yawOff
+        local wobbleD = dist + math.sin(t * 0.7) * dist * 0.3
+        local wobbleH = height + math.sin(t * 0.5) * height * 0.4
+        return safeLook(orbitAround(rootPos, t, pitch, wobbleD, wobbleH), focus)
 
-    elseif UCam.Spectate.Mode == "Contrapicado" then
-        local yaw    = UCam.Spectate.Yaw
-        local dist   = UCam.Spectate.Distance * 0.5
-        local camPos = rootPos + Vector3.new(
-            math.sin(yaw) * dist,
-            -0.5,
-            math.cos(yaw) * dist
-        )
-        local lookAt = rootPos + Vector3.new(0, 2.5, 0)
-        if (camPos - lookAt).Magnitude < 0.5 then
-            camPos = camPos + Vector3.new(0, -0.5, 0.5)
-        end
-        return CFrame.lookAt(camPos, lookAt)
-
-    elseif UCam.Spectate.Mode == "Dolly lateral" then
-        local right    = rootCF.RightVector
-        local forward  = rootCF.LookVector
-        local dist     = UCam.Spectate.Distance
-        local sway     = math.sin(os.clock() * 0.3) * 3
-        local camPos   = rootPos
-            + right * dist
-            + Vector3.new(0, UCam.Spectate.Height, 0)
-            + forward * sway
-        local lookAt   = rootPos + Vector3.new(0, 1.5, 0) + forward * 4
-        if (camPos - lookAt).Magnitude < 0.5 then
-            camPos = camPos + Vector3.new(0, 0.5, 0.5)
-        end
-        return CFrame.lookAt(camPos, lookAt)
-
-    elseif UCam.Spectate.Mode == "Orbita dinamica" then
-        local t       = os.clock() * 0.4
-        local baseDst = UCam.Spectate.Distance
-        local baseH   = UCam.Spectate.Height
-        local dist    = baseDst + math.sin(t * 0.7) * baseDst * 0.3
-        local h       = baseH + math.sin(t * 0.5) * baseH * 0.4
-        local camPos  = rootPos + Vector3.new(
-            math.sin(t) * dist,
-            h,
-            math.cos(t) * dist
-        )
-        local lookAt  = rootPos + Vector3.new(0, 1.5, 0)
-        if (camPos - lookAt).Magnitude < 0.5 then
-            camPos = camPos + Vector3.new(0, 0.5, 0.5)
-        end
-        return CFrame.lookAt(camPos, lookAt)
-
-    elseif UCam.Spectate.Mode == "Steadicam" then
-        local back    = -rootCF.LookVector
-        local dist    = UCam.Spectate.Distance
-        local h       = UCam.Spectate.Height
-        local camPos  = rootPos + back * dist + Vector3.new(0, h, 0)
-        local lookAt  = rootPos + rootCF.LookVector * 5 + Vector3.new(0, 1.5, 0)
-        if (camPos - lookAt).Magnitude < 0.5 then
-            camPos = camPos + Vector3.new(0, 0.5, 0.5)
-        end
-        return CFrame.lookAt(camPos, lookAt)
+    elseif S.Mode == "Steadicam" then
+        local aim = rootYaw + yawOff
+        local camPos = orbitAround(rootPos, aim, pitch, dist, height)
+        return safeLook(camPos, focus + aimDir(aim) * 5)
     end
 
-    return CFrame.lookAt(rootPos + Vector3.new(0, 8, 0), rootPos)
+    return CFrame.lookAt(rootPos + Vector3.new(0, 8, 0), rootPos), rootPos
 end
 UCam.computeSpectateCFrame = computeSpectateCFrame
 
@@ -265,9 +224,6 @@ function UCam.startSpectate(targetPlayer)
         UCam.Spectate.Target = targetPlayer
         UCam.Spectate.Yaw    = 0
         UCam.Spectate.Pitch  = 0
-        if UCam.Spectate.Mode == "Tercera persona" then
-            initSpectateYawFromCharacter(char)
-        end
         local cf = UCam.computeSpectateCFrame(char)
         if cf then
             if UCam.triggerTransition then UCam.triggerTransition() end
@@ -283,10 +239,6 @@ function UCam.startSpectate(targetPlayer)
     UCam.Spectate.Target = targetPlayer
     UCam.Spectate.Yaw    = 0
     UCam.Spectate.Pitch  = 0
-
-    if UCam.Spectate.Mode == "Tercera persona" then
-        initSpectateYawFromCharacter(char)
-    end
 
     pcall(function()
         UCam.camera.CameraType    = Enum.CameraType.Scriptable
@@ -329,6 +281,16 @@ end
 -- ============================================================
 -- UPDATE: suaviza la camara segun el modo
 -- ============================================================
+-- v14: el slider "Suavizado" ahora afecta a todos los estilos. Antes cuatro
+-- de ellos tenían el alfa escrito a mano y el slider no hacía nada. Los
+-- factores reproducen esos valores con el Suavizado por defecto (12).
+local SMOOTH_FACTOR = {
+    ["Primera persona"] = 2.5,
+    ["Sobre hombro"]    = 1.8,
+    ["Dolly lateral"]   = 0.7,
+    ["Steadicam"]       = 0.35,
+}
+
 function UCam.updateSpectateCamera(deltaTime)
     if not UCam.Spectate.Active or not UCam.Spectate.Target then return end
 
@@ -363,27 +325,36 @@ function UCam.updateSpectateCamera(deltaTime)
         targetCF = CFrame.new(charRoot.Position + Vector3.new(0, 8, 0), charRoot.Position)
     end
 
-    if UCam.Spectate.Mode == "Primera persona" then
-        local fastAlpha = UCam.clamp(deltaTime * 30, 0, 1)
-        UCam.camCFrame = UCam.camCFrame:Lerp(targetCF, fastAlpha)
-    elseif UCam.Spectate.Mode == "Sobre hombro" then
-        local fastAlpha = UCam.clamp(deltaTime * 22, 0, 1)
-        UCam.camCFrame = UCam.camCFrame:Lerp(targetCF, fastAlpha)
-    elseif UCam.Spectate.Mode == "Steadicam" then
-        local slowAlpha = UCam.clamp(deltaTime * 4, 0, 1)
-        UCam.camCFrame = UCam.camCFrame:Lerp(targetCF, slowAlpha)
-    elseif UCam.Spectate.Mode == "Dolly lateral" then
-        local medAlpha = UCam.clamp(deltaTime * 8, 0, 1)
-        UCam.camCFrame = UCam.camCFrame:Lerp(targetCF, medAlpha)
-    else
-        local alpha = UCam.clamp(deltaTime * UCam.Spectate.Smoothing, 0, 1)
-        UCam.camCFrame   = UCam.camCFrame:Lerp(targetCF, alpha)
-    end
+    local factor = SMOOTH_FACTOR[UCam.Spectate.Mode] or 1
+    local alpha  = UCam.clamp(deltaTime * UCam.Spectate.Smoothing * factor, 0, 1)
+    UCam.camCFrame = UCam.camCFrame:Lerp(targetCF, alpha)
 
     UCam.camera.CFrame = UCam.camCFrame
     if UCam.Spectate.UseCustomFOV then UCam.camera.FieldOfView = UCam.Spectate.FOV end
     -- v9: Picture-in-Picture eliminado (clonar personajes ajenos en cliente
     -- casi siempre fallaba → ventana en negro). El zoom con rueda sigue vivo.
+end
+
+-- ============================================================
+-- FOV DEL ESPECTADOR
+-- ============================================================
+-- v14: el FOV personalizado solo se escribía, nunca se restauraba. Al
+-- desactivar "Usar FOV personalizado" mientras espectabas, la cámara se
+-- quedaba pegada en el valor personalizado hasta dejar de espectar.
+function UCam.applySpectateFOV()
+    if not UCam.Spectate.Active then return end
+    local S = UCam.Spectate
+    UCam.camera.FieldOfView = S.UseCustomFOV and S.FOV or (UCam.Saved.FOV or 70)
+end
+
+function UCam.setSpectateFOV(value)
+    UCam.Spectate.FOV = UCam.clamp(tonumber(value) or UCam.Spectate.FOV, UCam.MIN_FOV, UCam.MAX_FOV)
+    UCam.applySpectateFOV()
+end
+
+function UCam.setSpectateUseCustomFOV(enabled)
+    UCam.Spectate.UseCustomFOV = enabled and true or false
+    UCam.applySpectateFOV()
 end
 
 -- ============================================================
@@ -414,14 +385,21 @@ UCam.applySpectateAntiClip = applyAntiClip
 -- Envuelve computeSpectateCFrame con anti-clip si está activo
 local _origComputeSpectateCFrame = UCam.computeSpectateCFrame
 UCam.computeSpectateCFrame = function(char)
-    local cf = _origComputeSpectateCFrame(char)
-    if cf and UCam.Spectate.AntiClip then
-        local hrp = UCam.getCharacterRoot(char)
-        local lookAtPos = hrp and (hrp.Position + Vector3.new(0, 1.5, 0)) or cf.Position + cf.LookVector
+    local cf, lookAt = _origComputeSpectateCFrame(char)
+    -- v14: en primera persona la cámara HEREDA el CFrame de la cabeza
+    -- (inclinación incluida) y reconstruirlo con lookAt la destruye; además
+    -- el punto de mira ya es la propia cabeza, así que no hay nada que evitar.
+    if cf and UCam.Spectate.AntiClip and UCam.Spectate.Mode ~= "Primera persona" then
+        -- v14: se usa el punto de mira del estilo. Antes se apuntaba siempre
+        -- al pecho del objetivo y el anti-clip reencuadraba los planos
+        -- (hombro, dolly, steadicam) aunque no hubiera ninguna pared.
+        local lookAtPos = lookAt or (cf.Position + cf.LookVector)
         local safePos = applyAntiClip(cf.Position, lookAtPos)
-        cf = CFrame.lookAt(safePos, lookAtPos)
+        if (safePos - cf.Position).Magnitude > 0.01 then
+            cf = CFrame.lookAt(safePos, lookAtPos)
+        end
     end
-    return cf
+    return cf, lookAt
 end
 
 -- ============================================================
@@ -534,8 +512,11 @@ function UCam.enableSpectateZoomScroll()
         UCam.UserInputService.InputChanged:Connect(function(input)
             if not UCam.Spectate.Active or not UCam.Spectate.ZoomScroll then return end
             if input.UserInputType == Enum.UserInputType.MouseWheel then
+                local range = UCam.SPECTATE_DIST_RANGE
                 local delta = input.Position.Z > 0 and -1 or 1
-                UCam.Spectate.Distance = UCam.clamp(UCam.Spectate.Distance + delta * 1.5, 1.5, 60)
+                -- v14: mismo rango que el slider Distancia (antes 1.5–60 contra
+                -- 4–40 y la rueda dejaba el valor fuera del recorrido del slider).
+                UCam.Spectate.Distance = UCam.clamp(UCam.Spectate.Distance + delta * 1.5, range[1], range[2])
             end
         end),
         "spectate.zoomWheel"

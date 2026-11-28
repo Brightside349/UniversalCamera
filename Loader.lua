@@ -1,10 +1,10 @@
 -- ============================================================
--- Universal Camera PRO v13.9.0 · Loader
+-- Universal Camera PRO v14.0.0 · Loader
 -- El unico script que se pega en el juego.
 -- Descarga las partes desde GitHub raw y las ejecuta en orden.
 -- ============================================================
 
-local VERSION = "v13.9.0"
+local VERSION = "v14.0.0"
 local TAG = VERSION
 local REF = TAG
 
@@ -79,10 +79,12 @@ local ORDER = {
     "actors/32_bodycolor.lua",
     "actors/36_clones.lua",
     "emotes/00_codec.lua",
+    "emotes/01_driver.lua",
     "actors/37_emotes.lua",
     "actors/38_skinexport.lua",
     "props/45_props.lua",
     "props/46_propsanim.lua",
+    "props/47_modelswap.lua",
     "camera/50_spectate.lua",
     "camera/60_director.lua",
     "camera/70_camcore.lua",
@@ -114,6 +116,7 @@ local ORDER = {
     "ui/tabs/fun.lua",
     "ui/tabs/bodycolor.lua",
     "ui/tabs/emotes.lua",
+    "ui/tabs/modelo.lua",
     "ui/tabs/config.lua",
     "ui/tabs/creator.lua",
     "ui/tabs/info.lua",

@@ -93,28 +93,28 @@ function UCam.build_espectador(Window)
             local value = UCam.resolveDropdownValue(options)
             if not value then return end
             UCam.Spectate.Mode  = value
+            -- v14: Yaw/Pitch son desplazamientos sobre la orientación base de
+            -- cada estilo, así que basta con ponerlos a cero al cambiar de
+            -- estilo (antes "Tercera persona" exigía reinicializar el Yaw).
             UCam.Spectate.Yaw   = 0
             UCam.Spectate.Pitch = 0
-            if value == "Tercera persona" and UCam.Spectate.Active and UCam.Spectate.Target then
-                local char = UCam.Spectate.Target.Character
-                local hrp = char and UCam.getCharacterRoot(char)
-                if hrp then
-                    local look = hrp.CFrame.LookVector
-                    UCam.Spectate.Yaw = math.atan2(-look.X, -look.Z)
-                end
-            end
             if UCam.SpectateFrame then
                 UCam.SpectateFrame.setVisible(value ~= "Primera persona")
+            end
+            if UCam.SpectateShoulderFrame then
+                UCam.SpectateShoulderFrame.setVisible(value == "Sobre hombro")
             end
         end,
     })
 
     -- Panel condicional: solo tiene sentido cuando el estilo se aleja del jugador.
+    -- v14: estos tres controles valen para TODOS los estilos (antes "Sobre
+    -- hombro" ignoraba Distancia/Altura y cuatro estilos ignoraban Suavizado).
     local framing = UCam.createUIGroup(TAB_NAME)
     framing.begin()
     SpectateTab:CreateSlider({
-        Name = "Distancia", Range = { 4, 40 }, Increment = 1, Suffix = "st",
-        CurrentValue = UCam.Spectate.Distance,
+        Name = "Distancia", Range = UCam.SPECTATE_DIST_RANGE, Increment = 1, Suffix = "st",
+        CurrentValue = UCam.clamp(UCam.Spectate.Distance, UCam.SPECTATE_DIST_RANGE[1], UCam.SPECTATE_DIST_RANGE[2]),
         Callback = function(v) UCam.Spectate.Distance = v end,
     })
     SpectateTab:CreateSlider({
@@ -130,20 +130,39 @@ function UCam.build_espectador(Window)
     framing.finish()
     UCam.SpectateFrame = framing
 
+    -- v14: ajustes del estilo "Sobre hombro", antes escritos a mano dentro del
+    -- cálculo de la cámara (distancia 4, altura 1.8, lado derecho fijo).
+    local shoulder = UCam.createUIGroup(TAB_NAME)
+    shoulder.begin()
+    SpectateTab:CreateDropdown({
+        Name = "Lado del hombro",
+        Options = UCam.Spectate.Shoulder.Sides,
+        CurrentOption = { UCam.Spectate.Shoulder.Side },
+        MultipleOptions = false,
+        Callback = function(options)
+            local value = UCam.resolveDropdownValue(options)
+            if value then UCam.Spectate.Shoulder.Side = value end
+        end,
+    })
+    SpectateTab:CreateSlider({
+        Name = "Desplazamiento lateral", Range = { 0, 4 }, Increment = 0.1, Suffix = "st",
+        CurrentValue = UCam.Spectate.Shoulder.Offset,
+        Callback = function(v) UCam.Spectate.Shoulder.Offset = v end,
+    })
+    shoulder.finish()
+    UCam.SpectateShoulderFrame = shoulder
+
     SpectateTab:CreateSection("Lente y visibilidad")
     SpectateTab:CreateToggle({
         Name = "Usar FOV personalizado", CurrentValue = UCam.Spectate.UseCustomFOV,
-        Callback = function(v) UCam.Spectate.UseCustomFOV = v end,
+        -- v14: al desactivarlo se restaura el FOV guardado en el acto (antes el
+        -- FOV personalizado se quedaba pegado hasta dejar de espectar).
+        Callback = function(v) UCam.setSpectateUseCustomFOV(v) end,
     })
     SpectateTab:CreateSlider({
         Name = "FOV", Range = { UCam.MIN_FOV, UCam.MAX_FOV }, Increment = 1, Suffix = " grados",
         CurrentValue = UCam.Spectate.FOV,
-        Callback = function(v)
-            UCam.Spectate.FOV = v
-            if UCam.Spectate.Active and UCam.Spectate.UseCustomFOV then
-                UCam.camera.FieldOfView = v
-            end
-        end,
+        Callback = function(v) UCam.setSpectateFOV(v) end,
     })
     SpectateTab:CreateToggle({
         Name = "Ocultar mi personaje al espectar", CurrentValue = UCam.Spectate.HideSelf,
@@ -165,6 +184,7 @@ function UCam.build_espectador(Window)
     })
 
     framing.setVisible(UCam.Spectate.Mode ~= "Primera persona")
+    shoulder.setVisible(UCam.Spectate.Mode == "Sobre hombro")
 
     -- Mantener la lista al día
     UCam.trackConnection(UCam.Players.PlayerAdded:Connect(function()

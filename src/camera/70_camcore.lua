@@ -443,6 +443,68 @@ UCam.updateAutoFocus = updateAutoFocus
 local fovPulseT = 0
 local fovPulseBaseFOV = nil
 
+-- v14: la sacudida, el pulso de FOV, el zoom suave y la auto-exposición
+-- vivían al FINAL de updateCamera, después de la cadena de modos. El
+-- espectador y el Director hacían return antes de llegar ahí, así que
+-- mientras espectabas ninguno de esos efectos funcionaba. Ahora son una
+-- función y cada rama la llama explícitamente.
+local function applyGlobalCameraEffects(deltaTime)
+    if UCam.camMode ~= "Handheld" and UCam.Shake.Enabled then
+        local shakenCF, fovDelta = applyShakeToCF(UCam.camera.CFrame, deltaTime)
+        UCam.camera.CFrame = shakenCF
+        if fovDelta ~= 0 then
+            UCam.camera.FieldOfView = UCam.clamp(UCam.camera.FieldOfView + fovDelta, UCam.MIN_FOV, UCam.MAX_FOV)
+        end
+    end
+
+    if UCam.FovPulse.Enabled then
+        if not fovPulseBaseFOV then
+            fovPulseBaseFOV = UCam.camera.FieldOfView
+        end
+        fovPulseT = fovPulseT + deltaTime
+        local osc = math.sin(fovPulseT * UCam.FovPulse.Speed * math.pi) * UCam.FovPulse.Amplitude
+        UCam.camera.FieldOfView = UCam.clamp(fovPulseBaseFOV + osc, UCam.MIN_FOV, UCam.MAX_FOV)
+    else
+        fovPulseT = 0
+        fovPulseBaseFOV = nil
+    end
+
+    -- v7: Smooth zoom (interpolar FOV hacia el target)
+    if UCam.CamCore.SmoothZoom and UCam.CamCore.TargetFOV then
+        local cur = UCam.camera.FieldOfView
+        local alpha = UCam.clamp(deltaTime * (UCam.CamCore.ZoomSpeed or 10), 0, 1)
+        UCam.camera.FieldOfView = UCam.clamp(UCam.lerpNum(cur, UCam.CamCore.TargetFOV, alpha), UCam.MIN_FOV, UCam.MAX_FOV)
+        if math.abs(UCam.camera.FieldOfView - UCam.CamCore.TargetFOV) < 0.05 then
+            UCam.CamCore.TargetFOV = nil
+        end
+    end
+
+    -- v7: Auto-exposure — ajusta el brillo del ColorCorrection según la
+    -- luminosidad promedio mirada (raycast hacia el centro de la pantalla).
+    -- v8: throttle a 10 Hz — antes raycast de 200 studs cada frame (60/s).
+    if UCam.CamCore.AutoExposure then
+        UCam.CamCore._exposureAccum = (UCam.CamCore._exposureAccum or 0) + deltaTime
+        if UCam.CamCore._exposureAccum >= 0.1 then
+            UCam.CamCore._exposureAccum = 0
+            local r = workspace:Raycast(UCam.camera.CFrame.Position, UCam.camera.CFrame.LookVector * 200, getCameraRaycastParams())
+            if r and r.Instance and r.Instance:IsA("BasePart") then
+                -- Heurística simple: partes oscuras (grises bajos) suben el brillo
+                local c = r.Instance.Color
+                local luminance = (c.R + c.G + c.B) / 3
+                local target = UCam.clamp((0.5 - luminance) * 0.3, UCam.CamCore.ExposureRange.min, UCam.CamCore.ExposureRange.max)
+                UCam.CamCore._exposureTarget = target
+            end
+        end
+        -- Lerp suave hacia el target muestreado (cada frame es barato)
+        if UCam.CamCore._exposureTarget then
+            local cc = UCam.getColorEffect()
+            cc.Brightness = UCam.lerpNum(cc.Brightness or 0, UCam.CamCore._exposureTarget, UCam.clamp(deltaTime * 3, 0, 1))
+            cc.Enabled = true
+        end
+    end
+end
+UCam.applyGlobalCameraEffects = applyGlobalCameraEffects
+
 function UCam.updateCamera(deltaTime)
     -- v13.7: el Replay puede tomar la camara durante una toma o una
     -- secuencia. Es el UNICO punto donde se le cede el control: el resto
@@ -476,6 +538,10 @@ function UCam.updateCamera(deltaTime)
                 UCam.CameraTransition.Active = false
             end
         end
+        -- v14: el espectador también merece los efectos globales (sacudida,
+        -- pulso de FOV, zoom suave, auto-exposición) — antes el return los
+        -- dejaba fuera y por eso el FOV "no funcionaba" al espectar.
+        applyGlobalCameraEffects(deltaTime)
         updateAutoFocus(deltaTime)
         return
     end
@@ -797,60 +863,8 @@ function UCam.updateCamera(deltaTime)
         UCam.camera.CFrame = UCam.camCFrame
     end
 
-    -- EFECTOS GLOBALES
-    if UCam.camMode ~= "Handheld" and UCam.Shake.Enabled then
-        local shakenCF, fovDelta = applyShakeToCF(UCam.camera.CFrame, deltaTime)
-        UCam.camera.CFrame = shakenCF
-        if fovDelta ~= 0 then
-            UCam.camera.FieldOfView = UCam.clamp(UCam.camera.FieldOfView + fovDelta, UCam.MIN_FOV, UCam.MAX_FOV)
-        end
-    end
-
-    if UCam.FovPulse.Enabled then
-        if not fovPulseBaseFOV then
-            fovPulseBaseFOV = UCam.camera.FieldOfView
-        end
-        fovPulseT = fovPulseT + deltaTime
-        local osc = math.sin(fovPulseT * UCam.FovPulse.Speed * math.pi) * UCam.FovPulse.Amplitude
-        UCam.camera.FieldOfView = UCam.clamp(fovPulseBaseFOV + osc, UCam.MIN_FOV, UCam.MAX_FOV)
-    else
-        fovPulseT = 0
-        fovPulseBaseFOV = nil
-    end
-
-    -- v7: Smooth zoom (interpolar FOV hacia el target)
-    if UCam.CamCore.SmoothZoom and UCam.CamCore.TargetFOV then
-        local cur = UCam.camera.FieldOfView
-        local alpha = UCam.clamp(deltaTime * (UCam.CamCore.ZoomSpeed or 10), 0, 1)
-        UCam.camera.FieldOfView = UCam.clamp(UCam.lerpNum(cur, UCam.CamCore.TargetFOV, alpha), UCam.MIN_FOV, UCam.MAX_FOV)
-        if math.abs(UCam.camera.FieldOfView - UCam.CamCore.TargetFOV) < 0.05 then
-            UCam.CamCore.TargetFOV = nil
-        end
-    end
-
-    -- v7: Auto-exposure — ajusta el brillo del ColorCorrection según la
-    -- luminosidad promedio mirada (raycast hacia el centro de la pantalla).
-    -- v8: throttle a 10 Hz — antes raycast de 200 studs cada frame (60/s).
-    if UCam.CamCore.AutoExposure then
-        UCam.CamCore._exposureAccum = (UCam.CamCore._exposureAccum or 0) + deltaTime
-        if UCam.CamCore._exposureAccum >= 0.1 then
-            UCam.CamCore._exposureAccum = 0
-            local r = workspace:Raycast(UCam.camera.CFrame.Position, UCam.camera.CFrame.LookVector * 200, getCameraRaycastParams())
-            if r and r.Instance and r.Instance:IsA("BasePart") then
-                -- Heurística simple: partes oscuras (grises bajos) suben el brillo
-                local c = r.Instance.Color
-                local luminance = (c.R + c.G + c.B) / 3
-                local target = UCam.clamp((0.5 - luminance) * 0.3, UCam.CamCore.ExposureRange.min, UCam.CamCore.ExposureRange.max)
-                UCam.CamCore._exposureTarget = target
-            end
-        end
-        -- Lerp suave hacia el target muestreado (cada frame es barato)
-        if UCam.CamCore._exposureTarget then
-            local cc = UCam.getColorEffect()
-            cc.Brightness = UCam.lerpNum(cc.Brightness or 0, UCam.CamCore._exposureTarget, UCam.clamp(deltaTime * 3, 0, 1))
-            cc.Enabled = true
-        end
-    end
+    -- EFECTOS GLOBALES (aplicados después de que el modo fije CFrame/FOV)
+    applyGlobalCameraEffects(deltaTime)
 
     -- v11: MotionBlur eliminado — no difuminaba nada (solo subia el FOV al
     -- girar rapido), un efecto engañoso que además pisaba el FOV del usuario.

@@ -2,10 +2,11 @@
 
 Camara libre cinematografica para Roblox con modos de camara, espectador,
 Director, filtros, iluminacion, guias de composicion, Clean Shot, escenas,
-**Props** locales por ID de asset, **Animador** con timeline de keyframes y
-**Clones**: copias locales de cualquier jugador para grabar tomas con mucha
-gente, y **Replay**: grabacion y reproduccion local de la partida para filmar
-tomas de camara.
+**Props** locales por ID de asset, **Animador** que reproduce las animaciones
+que trae cada modelo, **Modelo**: vístete con un prop importado solo en tu
+cliente, y **Clones**: copias locales de cualquier jugador para grabar tomas
+con mucha gente, y **Replay**: grabacion y reproduccion local de la partida
+para filmar tomas de camara.
 
 ### v12.1
 
@@ -396,7 +397,88 @@ tomas de camara.
   saltar y morir, y cambio de personaje por atributo.
 - El Loader apunta al tag `v13.9.0`.
 
-> Version estable: `v13.9.0`.
+### v13.9.1
+
+- **El canal `KeyframeSequence` estaba muerto**: `RegisterKeyframeSequence`
+  solo funciona en Studio (`Usage error: RegisterKeyframeSequence can only be
+  called in Studio`), así que en un juego publicado "Preparar todos los
+  bailes" daba 0. Se sustituye por un driver propio, **sin asset, sin
+  `Animator` y sin permiso que pedir**.
+- Nuevo `emotes/01_driver.lua`: decodifica el pack y escribe el `CFrame` de
+  cada pose en `Motor6D.Transform` cuadro a cuadro, desde `RenderStepped`.
+  Es exactamente el mismo valor que escribe el motor de animación, medido
+  contra la animación real.
+- **El formato de pack no cambia**: el payload v1 ya guardaba el `CFrame`
+  local por junta (rotación cuantizada a 1/24 de grado + desplazamiento). No
+  hizo falta un v2.
+- Durante el baile se desactiva el `LocalScript` `Animate` del personaje (es
+  el que pelea con el baile escribiendo `C0`) y se reactiva al parar. Los
+  `Transform` del baile vuelven a identidad; los que el baile no usa se
+  dejan intactos.
+- **Sin raíz**: la pose `HumanoidRootPart` del clip no tiene `Motor6D` con
+  ese `Part1`, así que el personaje no viaja por el mapa. Nada de
+  rubberband con el servidor.
+- Verificado en el place real contra la animación del motor: 49/49
+  articulaciones emparejadas en el rig de Amy, peor diferencia **0.0288°**
+  de rotación y **0.032 studs** de posición (es cuantización del pack, no
+  error del driver). Si un rig no tiene ninguna junta que escribir, el driver
+  lo dice y no deja nada a medias.
+- La prioridad `Action4` desaparece del control: en su lugar hay un slider
+  de **Velocidad del baile** (0.25x–2x) y el bucle se cambian sobre la
+  marcha. `ℹ️ Ver estado` ahora informa de articulaciones emparejadas, joints
+  que faltan y si el `Animate` del juego está pausado.
+- Pruebas headless: 29 (round-trip de los tres packs, muestreo, caché, 404,
+  `Transform`/identidad, rig sin juntas, baile sin `Animator`, velocidad y
+  bucle en caliente, corte al andar/saltar/morir y cambio de personaje).
+- El Loader apunta al tag `v14.0.0`.
+
+### v14
+
+- **Animador rehecho**: la timeline de keyframes desaparece. La pestaña
+  🎬 **Animador** ahora escanea el prop importado, lista las instancias
+  `Animation` que trae dentro y las reproduce con el `Animator`: en bucle,
+  con velocidad 0.1x–3x, prioridad elegible y **una animación distinta por
+  prop** (o la misma en todos con el alcance `Todos`). También acepta un
+  `rbxassetid://` pegado a mano para modelos que no traen ninguna.
+- **Preparación del rig**: `props/45_props` ancla todas las partes al
+  importar, y una parte anclada ignora los `Motor6D` (la animación no se
+  ve). El Animador crea el `Animator` si el asset no lo trae, deja anclada
+  solo la raíz y suelta las extremidades. `🦴 Volver a anclar el prop`
+  restaura el estado anterior.
+- **Permisos, sin silencios**: Roblox solo deja cargar animaciones del
+  creador de la experiencia o animaciones libres; las demás cargan vacías.
+  El módulo avisa cuando un track no reporta duración y `ℹ️ Ver estado`
+  marca cuál es `(vacía: sin permiso)`.
+- Nueva pestaña 🧍 **Modelo** (`props/47_modelswap.lua`): tu personaje se
+  oculta **solo en tu cliente** y un prop importado sigue a tu
+  `HumanoidRootPart` con una de sus animaciones en bucle. Caminas, saltas y
+  giras como siempre: no se toca el `Humanoid` ni se envía nada al
+  servidor. Ajusta altura, giro, escala y desplazamiento; al quitarlo tu
+  cuerpo vuelve a la normalidad y el prop prestado sigue en 🪑 Props.
+- Un vigía repasa el personaje una vez por segundo: si el juego añade
+  accesorios o repinta transparencias, se vuelven a ocultar.
+- `Unload()` quita el modelo vestido y suelta todos los tracks antes de
+  destruir instancias.
+- **Espectador arreglado**: Distancia, Altura y Suavizado ya valen para los
+  nueve estilos (antes `Sobre hombro` tenía la distancia 4 y la altura 1.8
+  escritas a mano y cuatro estilos ignoraban el Suavizado), el ratón mueve la
+  cámara en todos ellos y `Sobre hombro` estrena lado y desplazamiento
+  configurables. Cada estilo conserva su encuadre con un factor propio sobre
+  los sliders, así que con los valores por defecto se ve igual que antes.
+- El FOV personalizado se restaura en el acto al desactivarlo (se quedaba
+  pegado hasta dejar de espectar), la rueda del ratón usa el mismo rango que
+  el slider Distancia y el anti-clip respeta el punto de mira de cada estilo
+  en vez de apuntar siempre al pecho del objetivo. En primera persona ya no
+  se reconstruye el CFrame de la cabeza, que perdía la inclinación.
+- La sacudida, el pulso de FOV, el zoom suave y la auto-exposición vivían al
+  final de `updateCamera`, después del `return` del espectador: mientras
+  espectabas no funcionaba ninguno. Ahora son `applyGlobalCameraEffects()` y
+  la rama del espectador también la llama.
+- Pruebas headless: 33 (escaneo y etiquetas, rig con raíz anclada y
+  extremidades sueltas, loop independiente por prop, alcance `Todos`, ID
+  manual, índice inexistente y vestir/restaurar el personaje).
+
+> Version estable: `v14.0.0`.
 >
 > Novedades v11: pestaña 🪑 Props (spawn por ID, mover con cámara, rotar,
 > escalar, snap al suelo, colisión y persistencia), eliminación de opciones
@@ -406,7 +488,7 @@ tomas de camara.
 
 Pega el contenido de `Loader.lua` en el entorno de ejecucion. El Loader
 descarga las partes de `src/` desde GitHub raw y usa jsDelivr como fallback.
-La version publicada apunta al tag `v13.9.0`.
+La version publicada apunta al tag `v14.0.0`.
 
 Para probar una rama de desarrollo, cambia temporalmente:
 
@@ -417,7 +499,7 @@ local VERSION = "main"
 Para una ejecucion reproducible, conserva un tag:
 
 ```lua
-local VERSION = "v13.9.0"
+local VERSION = "v14.0.0"
 ```
 
 ## Interfaz (v13)
@@ -444,17 +526,42 @@ local VERSION = "v13.9.0"
 5. Los props se guardan en tu config por juego y **reaparecen solos** la
    proxima sesion. `Eliminar TODOS` los borra y tambien limpia el guardado.
 
-## Animador de props (v12.5)
+## Animador de props (v14)
 
-1. Coloca y posiciona los props que quieras animar.
-2. Abre **🎬 Animador** y elige el alcance: `Todos` (conjunto) o
-   `Prop seleccionado` (cada uno con su propio ritmo).
-3. Mueve el slider de tiempo, mueve los props a la pose deseada y pulsa
-   **Guardar keyframe**. Repite para cada momento.
-4. Ajusta duracion, easing y loop, y pulsa **Reproducir** (o la tecla `P`).
-   `Volver al inicio` devuelve los props a la primera pose.
+1. Coloca el modelo en **🪑 Props** y selecciónalo en **🎬 Animador**.
+2. Pulsa **🔍 Buscar animaciones del prop**: aparecen las que trae dentro
+   (idle, caminar, baile…). Si el asset solo es un mesh, no habrá ninguna.
+3. Elige una en el desplegable **Animación**, activa **Loop** y pulsa
+   **▶ Reproducir animación** (o la tecla `P`).
+4. Con `Aplicar a = Todos` la misma animación se reparte por todos los props;
+   con `Prop seleccionado` cada prop guarda la suya, así puedes montar una
+   escena con varios personajes animados a la vez.
+5. **Velocidad** (0.1x–3x), **Prioridad** y **Loop** se cambian sobre la
+   marcha. **⏹ Detener** corta todos los tracks.
+6. Si el modelo no trae animaciones, pega un ID en **Animación por ID** y
+   reprodúcelo sobre el prop seleccionado.
+7. **ℹ️ Ver estado** dice por prop cuántas animaciones tiene, cuántas juntas,
+   si suena alguna y si cargó vacía por permisos. **🦴 Volver a anclar el
+   prop** lo deja como estaba antes de animarlo.
 
-La animacion vive en la sesion actual; los props en si siguen guardandose.
+> Roblox solo permite cargar animaciones del creador de la experiencia o
+> animaciones libres. Las demás cargan vacías y no se mueven: no es un fallo
+> del módulo, y el aviso te dice cuál es.
+
+## Modelo local (v14)
+
+1. Trae el modelo en **🪑 Props** (o pega su ID directamente en **🧍 Modelo**).
+2. Pulsa **👕 Vestir mi personaje**: tu cuerpo se oculta **solo en tu cliente**
+   y el modelo pasa a seguir tus pasos.
+3. **🔍 Buscar animaciones del modelo**, elige una y **▶ Poner en bucle**.
+4. Ajusta **Altura**, **Giro**, **Escala**, **Adelante/atrás** e
+   **Izquierda/derecha** hasta que encaje con tu personaje.
+5. **Ocultar mi cuerpo** se puede desactivar para ver los dos a la vez mientras
+   colocas el modelo. **↩️ Quitar y restaurar mi cuerpo** lo devuelve todo a la
+   normalidad (y el prop prestado sigue en 🪑 Props).
+6. Si respawneas, el modelo se vuelve a colocar y tu personaje nuevo se oculta
+   solo. Mientras lo llevas puesto no uses *Mover con la cámara* sobre ese mismo
+   prop: las dos cosas pelean por su posición.
 
 ## Clones locales (v12.7)
 
@@ -525,7 +632,8 @@ Universal Camera/
     │   ├── 36_clones.lua        # clones locales, espejo optimizado y diseño (v12.7)
     │   └── 37_emotes.lua        # baile local por personaje (v13.8)
     ├── emotes/
-    │   ├── 00_codec.lua         # base64 → KeyframeSequence → hash local (v13.9)
+    │   ├── 00_codec.lua         # base64 → clip en memoria (v13.9)
+    │   ├── 01_driver.lua        # escribe el clip en Motor6D.Transform (v13.9.1)
     │   ├── amy.lua              # pack del baile de Amy (datos, no en el ORDER)
     │   ├── sonic.lua            # pack del baile de Sonic
     │   └── knuckles.lua         # pack del baile de Knuckles
@@ -535,7 +643,8 @@ Universal Camera/
     │   └── 70_camcore.lua       # nucleo de camara y render loop
     ├── props/
     │   ├── 45_props.lua         # props locales por ID de asset (v11)
-    │   └── 46_propsanim.lua     # timeline de keyframes (v12.5)
+    │   ├── 46_propsanim.lua     # animaciones del modelo con Animator (v14)
+    │   └── 47_modelswap.lua     # vístete con un prop, solo en tu cliente (v14)
     ├── demo/
     │   ├── 92_recorder.lua      # grabacion de actores y props (v13.7)
     │   ├── 94_player.lua        # fantasmas y reproduccion (v13.7)
@@ -551,7 +660,7 @@ Universal Camera/
         ├── 05_adapter.lua        # adaptador a WindUI (API estilo Rayfield)
         ├── 00_registry.lua      # registro de builders y tabs de plugins
         ├── 90_builder.lua        # ventana, tabs y autosave
-        └── tabs/                 # un builder por pestaña (incluye replay.lua)
+        └── tabs/                 # un builder por pestaña (replay, modelo…)
 ```
 
 ## Orden de carga
