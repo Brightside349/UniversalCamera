@@ -430,7 +430,7 @@ para filmar tomas de camara.
 - Pruebas headless: 29 (round-trip de los tres packs, muestreo, caché, 404,
   `Transform`/identidad, rig sin juntas, baile sin `Animator`, velocidad y
   bucle en caliente, corte al andar/saltar/morir y cambio de personaje).
-- El Loader apunta al tag `v14.1.1`.
+- El Loader apunta al tag `v14.1.2`.
 
 ### v14
 
@@ -503,7 +503,16 @@ para filmar tomas de camara.
 - El título de la ventana muestra la versión cargada (`UCam.VERSION`), para
   saber de un vistazo qué código está corriendo en el juego.
 
-> Version estable: `v14.1.1`.
+### v14.1.2
+
+- El diagnóstico del Animador ahora recuenta por clase lo que sí llegó dentro
+  de `AnimSaves` (`Animation x2`, `KeyframeSequence x1`…): distingue la carpeta
+  vacía (las animaciones locales no salieron de Studio) de otros contenidos, y
+  el aviso explica el muro de permisos y las dos vías que sí funcionan.
+- El aviso de arranque y el print de consola decían siempre «v13» aunque
+  corrieras v14: ahora usan la versión real cargada.
+
+> Version estable: `v14.1.2`.
 >
 > Novedades v11: pestaña 🪑 Props (spawn por ID, mover con cámara, rotar,
 > escalar, snap al suelo, colisión y persistencia), eliminación de opciones
@@ -513,7 +522,7 @@ para filmar tomas de camara.
 
 Pega el contenido de `Loader.lua` en el entorno de ejecucion. El Loader
 descarga las partes de `src/` desde GitHub raw y usa jsDelivr como fallback.
-La version publicada apunta al tag `v14.1.1`.
+La version publicada apunta al tag `v14.1.2`.
 
 Para probar una rama de desarrollo, cambia temporalmente:
 
@@ -524,7 +533,7 @@ local VERSION = "main"
 Para una ejecucion reproducible, conserva un tag:
 
 ```lua
-local VERSION = "v14.1.1"
+local VERSION = "v14.1.2"
 ```
 
 ## Interfaz (v13)

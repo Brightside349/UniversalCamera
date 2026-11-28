@@ -135,11 +135,12 @@ if ok then
         end
     end
 
+    local versionTag = tostring(UCam.VERSION or "v13")
     UCam.notify(
-        "Universal Camera Pro v13 · WindUI",
+        "Universal Camera Pro " .. versionTag .. " · WindUI",
         "Nueva interfaz con fondo, secciones y buscador. Presiona Delete para abrirla."
     )
-    print("[UCam] Universal Camera Pro v13 cargado OK. UI WindUI activa.")
+    print(("[UCam] Universal Camera Pro %s cargado OK. UI WindUI activa."):format(versionTag))
 else
     warn("[UCam] Error al construir la UI: " .. tostring(err))
 end

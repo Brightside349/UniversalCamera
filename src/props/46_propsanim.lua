@@ -154,14 +154,31 @@ function UCam.propAnimFindClips(target)
         -- sin las Animation (hay entornos que recortan AnimSaves al
         -- descargar el asset), los números lo dicen en vez de dejarlo en
         -- misterio: hijos totales, cuántas Animation y si AnimSaves existe.
-        local total, anims, animSaves = 0, 0, false
+        local total, anims, saves = 0, 0, nil
         for _, desc in ipairs(model:GetDescendants()) do
             total = total + 1
             if desc:IsA("Animation") then anims = anims + 1 end
-            if desc.Name == "AnimSaves" then animSaves = true end
+            if desc.Name == "AnimSaves" then saves = desc end
         end
-        return {}, ("Sin animaciones usables: %d hijos, %d Animation, AnimSaves %s. Si Studio sí las ve pero aquí no, tu entorno las recorta al descargar el asset."):format(
-            total, anims, animSaves and "sí" or "no")
+        -- v14.1.2: censo por clase de lo que sí llegó dentro de AnimSaves.
+        -- "0 Animation" con la carpeta llena de KeyframeSequence u otra
+        -- clase sería un caso distinto al de la carpeta vacía, y así se ve.
+        local census = ""
+        if saves then
+            local kids = saves:GetChildren()
+            local byClass, parts = {}, {}
+            for _, kid in ipairs(kids) do
+                byClass[kid.ClassName] = (byClass[kid.ClassName] or 0) + 1
+            end
+            for className, count in pairs(byClass) do
+                parts[#parts + 1] = ("%s x%d"):format(className, count)
+            end
+            table.sort(parts)
+            census = (" con %d hijos%s"):format(#kids,
+                #parts > 0 and (" (" .. table.concat(parts, ", ") .. ")") or "")
+        end
+        return {}, ("Sin animaciones usables: %d hijos, %d Animation, AnimSaves %s%s. Las animaciones locales de AnimSaves no salen de Studio: en un juego en vivo Roblox las recorta, el mismo muro de permisos que rechaza los ID ajenos. Publícalas como assets para usarlas en un lugar tuyo, o recréalas como baile Motor6D (Emotes), que funciona en cualquier juego."):format(
+            total, anims, saves and "sí" or "no", census)
     end
     return clips, ("%d animaciones encontradas."):format(#clips)
 end
