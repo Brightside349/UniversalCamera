@@ -1,197 +1,484 @@
 -- ============================================================
--- Universal Camera Pro v12.5 · props/46_propsanim
--- Animador de props por keyframes: como una línea de tiempo de video.
+-- Universal Camera Pro v14 · props/46_propsanim
+-- Animador: reproduce las animaciones que trae el modelo importado.
 --
--- - Cada keyframe guarda la CFrame de los props capturados en un
---   tiempo concreto.
--- - "Todos" captura el conjunto; "Prop seleccionado" captura solo uno,
---   de modo que cada prop puede tener su propio ritmo y duración.
--- - La reproducción interpola por prop entre sus keyframes, así se
---   puede animar en conjunto o de forma independiente.
+-- Antes esto era una timeline de keyframes de CFrame. Ahora el módulo
+-- busca las instancias Animation dentro del asset (muchos modelos del
+-- catálogo traen idle/caminar/baile empaquetados), prepara el rig para
+-- que el motor pueda moverlo y las reproduce con el Animator: en loop,
+-- a la velocidad que quieras y de forma independiente por prop.
 --
--- Dependencias: props/45_props.lua (get/setPropCFrame).
+-- Preparar el rig importa: props/45_props ancla TODAS las partes al
+-- importar, y una parte anclada ignora los Motor6D (la animación no se
+-- ve). Aquí se deja anclada solo la raíz y se sueltan las extremidades,
+-- de modo que las articulaciones mueven el modelo y la raíz lo sostiene.
+--
+-- Permisos: cargar un AnimationId ajeno no siempre está permitido.
+-- Roblox solo deja reproducir animaciones del creador de la experiencia
+-- o animaciones libres; el resto carga vacío. Por eso cada reproducción
+-- devuelve un mensaje claro y el diagnóstico dice cuál falló, en lugar
+-- de quedarse callado.
+--
+-- Dependencias: props/45_props.lua (Items/model), core/10_utils.lua.
+-- Expone (UCam.*):
+--   PropAnim (estado en 00_config),
+--   propAnimFindClips, propAnimScanProp, propAnimClipLabels,
+--   propAnimPrepareRig, propAnimRestoreRig,
+--   propAnimPlay, propAnimPlaySelected, propAnimStop, propAnimStopAll,
+--   propAnimSetLoop, propAnimSetSpeed, propAnimSetPriority,
+--   propAnimStatus, propAnimReport
 -- ============================================================
 local UCam = _G.UCam
 local A = UCam.PropAnim
+
+-- Rigs preparados y tracks activos, indexados por el modelo. Clave débil:
+-- si el prop se destruye, el registro se va solo con él.
+local rigs = setmetatable({}, { __mode = "k" })
+A._rigs = rigs
+A._playing = setmetatable({}, { __mode = "k" })
 
 -- ============================================================
 -- HELPERS
 -- ============================================================
 
-local function sortedKeys()
-    table.sort(A.Keyframes, function(a, b) return (a.t or 0) < (b.t or 0) end)
-    return A.Keyframes
+--- Acepta un índice de prop o la instancia del modelo.
+local function resolveModel(target)
+    local index = tonumber(target)
+    if index then
+        local item = UCam.Props.Items[math.floor(index)]
+        return item and item.model or nil
+    end
+    if typeof(target) == "Instance" then return target end
+    return nil
 end
 
-local function targetsForScope()
-    local list = {}
-    if A.Scope == "Todos" then
-        for i = 1, #UCam.Props.Items do list[#list + 1] = i end
-    else
-        local sel = UCam.Props.Selected
-        if sel and sel > 0 then list[1] = sel end
+local function propIndexOf(model)
+    for i, item in ipairs(UCam.Props.Items) do
+        if item.model == model then return i end
     end
-    return list
+    return 0
 end
 
-local function stopConnection()
-    if A._conn then
-        pcall(function() A._conn:Disconnect() end)
-        A._conn = nil
+--- El Animator puede colgar del modelo, del Humanoid o de un
+-- AnimationController (misma regla que actors/37_emotes).
+local function animatorOf(model)
+    if not model then return nil end
+    local animator = model:FindFirstChildOfClass("Animator")
+    if animator then return animator end
+    local humanoid = model:FindFirstChildOfClass("Humanoid")
+    if humanoid then
+        animator = humanoid:FindFirstChildOfClass("Animator")
+        if animator then return animator end
     end
+    local controller = model:FindFirstChildOfClass("AnimationController")
+    if controller then
+        return controller:FindFirstChildOfClass("Animator")
+    end
+    return nil
+end
+
+local function rootOf(model)
+    local primary = model.PrimaryPart
+    if primary then return primary end
+    local hrp = model:FindFirstChild("HumanoidRootPart")
+    if hrp and hrp:IsA("BasePart") then return hrp end
+    for _, desc in ipairs(model:GetDescendants()) do
+        if desc:IsA("Motor6D") and desc.Part0 and desc.Part0:IsDescendantOf(model) then
+            return desc.Part0
+        end
+    end
+    return model:FindFirstChildWhichIsA("BasePart")
+end
+
+local function motorsOf(model)
+    local count = 0
+    for _, desc in ipairs(model:GetDescendants()) do
+        if desc:IsA("Motor6D") then count = count + 1 end
+    end
+    return count
+end
+
+--- Normaliza cualquier forma de ID (number, "123", "rbxassetid://123").
+local function normalizeId(value)
+    if type(value) == "number" then return tostring(math.floor(value)) end
+    if type(value) ~= "string" then return nil end
+    local digits = value:match("(%d+)")
+    if not digits then return nil end
+    return "rbxassetid://" .. digits
+end
+
+local function priorityEnum(name)
+    local ok, value = pcall(function() return Enum.AnimationPriority[name or "Action4"] end)
+    if ok and value then return value end
+    return Enum.AnimationPriority.Action4
 end
 
 -- ============================================================
--- CAPTURA DE KEYFRAMES
+-- ESCANEO DE ANIMACIONES DEL MODELO
 -- ============================================================
 
---- Guarda un keyframe en el tiempo indicado (o en el playhead).
-function UCam.propAnimCapture(time)
-    local targets = targetsForScope()
-    if #targets == 0 then
-        return false, "No hay props para animar (o no hay prop seleccionado)."
+--- Lista las animaciones que trae el modelo, sin repetir ID.
+-- @param target number|Instance prop o modelo
+-- @return clips {{name=,id=}}, mensaje
+function UCam.propAnimFindClips(target)
+    local model = resolveModel(target)
+    if not (model and model.Parent) then
+        return {}, "No hay modelo que escanear."
     end
 
-    local poses = {}
-    for _, index in ipairs(targets) do
-        local cf = UCam.getPropCFrame(index)
-        if cf then poses[index] = cf end
-    end
-    if next(poses) == nil then
-        return false, "No se pudo leer la posición de los props."
+    local clips, seen = {}, {}
+    for _, desc in ipairs(model:GetDescendants()) do
+        if desc:IsA("Animation") then
+            local id = normalizeId(desc.AnimationId)
+            if id and not seen[id] then
+                seen[id] = true
+                local name = desc.Name
+                if name == "" or name == "Animation" then
+                    -- Sin nombre útil: usar el contenedor (Idle/, Run/…)
+                    local holder = desc.Parent
+                    name = (holder and holder.Name ~= "" and holder.Name ~= model.Name)
+                        and holder.Name or ("Animación " .. #clips + 1)
+                end
+                clips[#clips + 1] = { name = name, id = id }
+            end
+        end
     end
 
-    local t = tonumber(time) or A.Playhead or 0
-    t = UCam.clamp(t, 0, A.Duration or 6)
-
-    table.insert(A.Keyframes, { t = t, poses = poses })
-    sortedKeys()
-    A.Playhead = t
-    return true, ("Keyframe en %.2fs (%d prop%s)."):format(
-        t, #targets, #targets == 1 and "" or "s")
+    if #clips == 0 then
+        return {}, "Este modelo no trae animaciones dentro (o el asset solo es un mesh)."
+    end
+    return clips, ("%d animaciones encontradas."):format(#clips)
 end
 
---- Elimina el último keyframe guardado.
-function UCam.propAnimRemoveLast()
-    if #A.Keyframes == 0 then return false, "No hay keyframes." end
-    table.remove(A.Keyframes)
-    return true, "Último keyframe eliminado."
-end
-
---- Borra la línea de tiempo completa.
-function UCam.propAnimClear()
-    UCam.propAnimStop()
-    table.clear(A.Keyframes)
-    A.Playhead = 0
-    return true, "Línea de tiempo vacía."
-end
-
---- Lista legible de keyframes (para el botón de diagnóstico).
-function UCam.propAnimList()
-    local lines = {}
-    for i, k in ipairs(sortedKeys()) do
-        local n = 0
-        for _ in pairs(k.poses) do n = n + 1 end
-        lines[i] = string.format("%02d · %.2fs · %d prop%s", i, k.t or 0, n, n == 1 and "" or "s")
+--- Escanea el prop indicado y deja la lista en el estado (para la UI).
+function UCam.propAnimScanProp(target)
+    local clips, message = UCam.propAnimFindClips(target)
+    A.Clips = clips
+    local labels = {}
+    for i, clip in ipairs(clips) do
+        labels[i] = ("%02d · %s"):format(i, clip.name)
     end
-    return lines
+    if #labels == 0 then labels[1] = "(ninguna)" end
+    A.ClipLabels = labels
+    A.SelectedClip = math.min(A.SelectedClip or 0, #clips)
+    return clips, message
+end
+
+function UCam.propAnimClipLabels()
+    return A.ClipLabels
+end
+
+-- ============================================================
+-- PREPARACIÓN DEL RIG
+-- ============================================================
+
+--- Deja el modelo listo para animarse: Animator presente, raíz anclada y
+-- extremidades sueltas. Es idempotente (se puede llamar varias veces).
+-- @return ok boolean, info {animator, root, motors, unanchored}
+function UCam.propAnimPrepareRig(target)
+    local model = resolveModel(target)
+    if not (model and model.Parent) then
+        return false, { error = "No hay modelo que preparar." }
+    end
+
+    local record = rigs[model]
+    if not record then
+        record = { model = model, unanchored = {}, watched = false }
+        rigs[model] = record
+    end
+
+    -- Animator: si el asset no lo trae, se crea. Con Humanoid va dentro del
+    -- Humanoid; sin él hace falta un AnimationController (rigs de huesos).
+    local animator = animatorOf(model)
+    if not animator then
+        pcall(function()
+            local humanoid = model:FindFirstChildOfClass("Humanoid")
+            if humanoid then
+                animator = Instance.new("Animator")
+                animator.Name = "UCam_Animator"
+                animator.Parent = humanoid
+            else
+                local controller = model:FindFirstChildOfClass("AnimationController")
+                if not controller then
+                    controller = Instance.new("AnimationController")
+                    controller.Name = "UCam_AnimationController"
+                    controller.Parent = model
+                end
+                animator = Instance.new("Animator")
+                animator.Name = "UCam_Animator"
+                animator.Parent = controller
+            end
+        end)
+        if UCam.trackInstance and animator then
+            UCam.trackInstance(animator, "PropAnim:animator")
+        end
+    end
+    record.animator = animator
+
+    -- Raíz anclada + extremidades sueltas. Sin esto los Motor6D no mueven
+    -- nada: props/45_props ancla todo al importar.
+    local root = rootOf(model)
+    record.root = root
+    local motors = motorsOf(model)
+    if motors > 0 and root then
+        for _, desc in ipairs(model:GetDescendants()) do
+            if desc:IsA("BasePart") then
+                local shouldBeAnchored = (desc == root)
+                if desc.Anchored ~= shouldBeAnchored then
+                    if record.unanchored[desc] == nil then
+                        record.unanchored[desc] = desc.Anchored
+                    end
+                    pcall(function()
+                        desc.Anchored = shouldBeAnchored
+                        if not shouldBeAnchored then
+                            desc.CanCollide = false
+                            desc.Massless = true
+                        end
+                    end)
+                end
+            end
+        end
+    end
+    record.motors = motors
+
+    -- Si el prop se borra mientras anima, soltar el track y la Animation.
+    if not record.watched then
+        record.watched = true
+        pcall(function()
+            UCam.trackConnection(model.Destroying:Connect(function()
+                UCam.propAnimStop(model)
+                rigs[model] = nil
+            end), "PropAnim:destroying")
+        end)
+    end
+
+    if not animator then
+        return false, { error = "No se pudo crear un Animator en este modelo.", motors = motors }
+    end
+    return true, { animator = animator, root = root, motors = motors }
+end
+
+--- Vuelve a anclar el modelo como estaba antes de prepararlo.
+function UCam.propAnimRestoreRig(target)
+    local model = resolveModel(target)
+    local record = model and rigs[model]
+    if not record then return false end
+    for part, was in pairs(record.unanchored) do
+        if part.Parent then
+            pcall(function() part.Anchored = was end)
+        end
+    end
+    table.clear(record.unanchored)
+    return true
 end
 
 -- ============================================================
 -- REPRODUCCIÓN
 -- ============================================================
 
---- Aplica el estado de la animación en un tiempo concreto (scrub).
-function UCam.propAnimApplyAt(time)
-    if #A.Keyframes == 0 then return end
-    local t = UCam.clamp(tonumber(time) or 0, 0, A.Duration or 6)
-    local easeFn = UCam.getEasingFn and UCam.getEasingFn(A.Easing) or nil
-
-    for propIndex = 1, #UCam.Props.Items do
-        local prev, nxt
-        for _, k in ipairs(A.Keyframes) do
-            local pose = k.poses[propIndex]
-            if pose then
-                if k.t <= t then
-                    prev = k
-                elseif not nxt then
-                    nxt = k
-                end
-            end
-        end
-
-        if prev then
-            local pose = prev.poses[propIndex]
-            if nxt then
-                local span = (nxt.t or 0) - (prev.t or 0)
-                local alpha = span > 0 and ((t - prev.t) / span) or 0
-                alpha = UCam.clamp(alpha, 0, 1)
-                local eased = easeFn and easeFn(alpha) or alpha
-                pose = pose:Lerp(nxt.poses[propIndex], eased)
-            end
-            UCam.setPropCFrame(propIndex, pose, false)
-        end
+--- Suelta el track activo de un modelo (o de todos).
+function UCam.propAnimStop(target)
+    if target == nil or target == "all" then
+        return UCam.propAnimStopAll()
     end
-end
-
---- Previsualiza un tiempo sin reproducir.
-function UCam.propAnimPreview(time)
-    A.Playhead = UCam.clamp(tonumber(time) or 0, 0, A.Duration or 6)
-    UCam.propAnimApplyAt(A.Playhead)
-end
-
---- Reproduce la línea de tiempo (loop opcional).
-function UCam.propAnimPlay()
-    if #A.Keyframes < 2 then
-        return false, "Necesitas al menos 2 keyframes."
+    local model = resolveModel(target)
+    local record = model and A._playing[model]
+    if not record then return false end
+    A._playing[model] = nil
+    pcall(function() record.track:Stop(A.Fade or 0.15) end)
+    pcall(function() record.track:Destroy() end)
+    if record.anim then
+        if UCam.untrackInstance then UCam.untrackInstance(record.anim) end
+        pcall(function() record.anim:Destroy() end)
     end
-    stopConnection()
-    A.Playing = true
-    A.StartTime = os.clock()
-    A.Playhead = 0
-
-    A._conn = UCam.RunService.Heartbeat:Connect(function()
-        if not A.Playing then return end
-        local elapsed = os.clock() - A.StartTime
-        local duration = math.max(A.Duration or 6, 0.1)
-
-        if elapsed >= duration then
-            if A.Loop then
-                A.StartTime = os.clock()
-                elapsed = 0
-            else
-                UCam.propAnimApplyAt(duration)
-                A.Playhead = duration
-                UCam.propAnimStop(true)
-                return
-            end
-        end
-
-        A.Playhead = elapsed
-        UCam.propAnimApplyAt(elapsed)
-    end)
-
-    UCam.trackConnection(A._conn, "PropAnim:play")
-    return true, "Reproduciendo animación."
-end
-
---- Detiene la reproducción (conserva la pose actual).
-function UCam.propAnimStop(silent)
-    stopConnection()
-    A.Playing = false
-    if not silent then A.Playhead = 0 end
     return true
 end
 
---- Detiene y devuelve todos los props a su pose del primer keyframe.
-function UCam.propAnimReset()
-    UCam.propAnimStop()
-    if #A.Keyframes > 0 then
-        local first = sortedKeys()[1]
-        for propIndex, pose in pairs(first.poses) do
-            UCam.setPropCFrame(propIndex, pose, true)
-        end
+function UCam.propAnimStopAll()
+    local stopped = 0
+    for model in pairs(A._playing) do
+        if UCam.propAnimStop(model) then stopped = stopped + 1 end
     end
-    A.Playhead = 0
-    return true, "Props devueltos al inicio."
+    return stopped > 0
+end
+
+--- Reproduce una animación en un prop (o en un modelo cualquiera).
+-- @param target number|Instance
+-- @param clipRef number|string índice en la lista del propio modelo, o ID
+-- @return ok boolean, mensaje string
+function UCam.propAnimPlay(target, clipRef)
+    local model = resolveModel(target)
+    if not (model and model.Parent) then
+        return false, "Selecciona un prop colocado (o trae uno nuevo)."
+    end
+
+    -- Resolver qué animación toca: índice (se escanea ese modelo) o ID.
+    local id, clipName
+    if type(clipRef) == "string" and normalizeId(clipRef) then
+        id = normalizeId(clipRef)
+        clipName = id
+    else
+        local index = math.floor(tonumber(clipRef) or 0)
+        if index < 1 then
+            return false, "Elige primero una animación de la lista."
+        end
+        local clips = UCam.propAnimFindClips(model)
+        local clip = clips[index]
+        if not clip then
+            return false, ("Ese modelo no tiene una animación #%d."):format(index)
+        end
+        id, clipName = clip.id, clip.name
+    end
+
+    local okRig, info = true, nil
+    if A.PrepareRig ~= false then
+        okRig, info = UCam.propAnimPrepareRig(model)
+    end
+    local animator = animatorOf(model)
+    if not okRig or not animator then
+        return false, (info and info.error) or "Este modelo no tiene Animator y no se pudo crear."
+    end
+
+    UCam.propAnimStop(model)
+
+    local anim = Instance.new("Animation")
+    anim.Name = "UCamPropAnim"
+    anim.AnimationId = id
+
+    local okLoad, track = pcall(function() return animator:LoadAnimation(anim) end)
+    if not okLoad or not track then
+        pcall(function() anim:Destroy() end)
+        return false, ("Roblox no dejó cargar %s. Suele ser un asset privado o no libre: prueba otra animación del modelo."):format(id)
+    end
+
+    track.Looped = A.Loop == true
+    pcall(function() track.Priority = priorityEnum(A.Priority) end)
+    if UCam.trackInstance then UCam.trackInstance(anim, "PropAnim:animation") end
+
+    A._playing[model] = {
+        track = track, anim = anim, name = clipName, id = id,
+        model = model, propIndex = propIndexOf(model), started = os.clock(),
+    }
+
+    track:Play(A.Fade or 0.15)
+    pcall(function() track:AdjustSpeed(A.Speed or 1) end)
+
+    -- Un track rechazado por permisos no lanza error: carga vacío y no se
+    -- mueve nada. Se avisa una vez, cuando ya debería tener duración.
+    task.delay(0.75, function()
+        local current = A._playing[model]
+        if current and current.track == track then
+            local length = 0
+            pcall(function() length = track.Length or 0 end)
+            if length == 0 then
+                warn(("[UCam] La animación %s no reporta duración (permiso denegado o asset vacío)."):format(id))
+                if UCam.notify then
+                    UCam.notify("Animador", ("'%s' no se reproduce: el asset no es usable en este juego."):format(clipName), 6, { important = true })
+                end
+            end
+        end
+    end)
+
+    local label = propIndexOf(model)
+    return true, ("▶ %s%s"):format(clipName, label > 0 and (" (prop %02d)"):format(label) or "")
+end
+
+--- Reproduce según el alcance: el prop seleccionado o todos a la vez.
+function UCam.propAnimPlaySelected(clipRef)
+    local clip = clipRef or A.SelectedClip or 0
+    if A.Scope == "Todos" then
+        local played, failed = 0, nil
+        for i = 1, #UCam.Props.Items do
+            local ok, msg = UCam.propAnimPlay(i, clip)
+            if ok then
+                played = played + 1
+            else
+                failed = msg
+            end
+        end
+        if played == 0 then
+            return false, failed or "No hay props colocados."
+        end
+        return true, ("▶ Animación #%d en %d props."):format(clip, played)
+    end
+
+    local index = UCam.Props.Selected or 0
+    if index < 1 then
+        return false, "Selecciona un prop primero."
+    end
+    return UCam.propAnimPlay(index, clip)
+end
+
+--- Cambia el loop de los tracks activos (y de los futuros).
+function UCam.propAnimSetLoop(value)
+    A.Loop = value == true
+    for _, record in pairs(A._playing) do
+        pcall(function() record.track.Looped = A.Loop end)
+    end
+    return true
+end
+
+--- Cambia la velocidad sobre la marcha.
+function UCam.propAnimSetSpeed(value)
+    local speed = UCam.clamp(tonumber(value) or 1, 0.1, 4)
+    A.Speed = speed
+    for _, record in pairs(A._playing) do
+        pcall(function() record.track:AdjustSpeed(speed) end)
+    end
+    return true
+end
+
+function UCam.propAnimSetPriority(name)
+    A.Priority = name or A.Priority
+    local value = priorityEnum(A.Priority)
+    for _, record in pairs(A._playing) do
+        pcall(function() record.track.Priority = value end)
+    end
+    return true
+end
+
+-- ============================================================
+-- ESTADO / DIAGNÓSTICO
+-- ============================================================
+
+function UCam.propAnimStatus(target)
+    local model = resolveModel(target or UCam.Props.Selected)
+    if not model then return { present = false } end
+    local record = A._playing[model]
+    local rig = rigs[model]
+    return {
+        present     = true,
+        propIndex   = propIndexOf(model),
+        clips       = #UCam.propAnimFindClips(model),
+        motors      = rig and rig.motors or motorsOf(model),
+        root        = rig and rig.root and rig.root.Name or nil,
+        hasAnimator = animatorOf(model) ~= nil,
+        playing     = record ~= nil,
+        clipName    = record and record.name or nil,
+        animationId = record and record.id or nil,
+        looped      = record and record.track.Looped or nil,
+        length      = record and record.track.Length or 0,
+        speed       = A.Speed,
+    }
+end
+
+--- Líneas legibles para el botón de diagnóstico.
+function UCam.propAnimReport()
+    local lines = {}
+    if #UCam.Props.Items == 0 then
+        return { "No hay props colocados." }
+    end
+    for i, item in ipairs(UCam.Props.Items) do
+        local status = UCam.propAnimStatus(i)
+        local text = ("%02d · %s · %d anim · %d juntas"):format(
+            i, (item.name or "?"):sub(1, 22), status.clips or 0, status.motors or 0)
+        if status.playing then
+            text = ("%s · ▶ %s%s"):format(text, tostring(status.clipName),
+                status.length == 0 and " (vacía: sin permiso)" or "")
+        elseif status.hasAnimator == false then
+            text = text .. " · sin Animator"
+        end
+        lines[i] = text
+    end
+    return lines
 end

@@ -221,7 +221,7 @@ function UCam.build_props(Window)
 
     Tab:CreateParagraph({
         Title = "¿Y para animarlos?",
-        Content = "Usa la pestaña 🎬 Animador: guarda keyframes de uno o varios props, ajusta la duración y reproduce la línea de tiempo.",
+        Content = "Usa la pestaña 🎬 Animador: busca las animaciones que trae el modelo importado y ponlas en bucle (una por prop o la misma en todos). En 🧍 Modelo puedes vestirte tú con uno de esos props.",
     })
 
     UCam.trackConnection(UCam.Players.PlayerAdded:Connect(function()

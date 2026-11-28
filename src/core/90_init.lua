@@ -27,7 +27,8 @@ function UCam.Unload()
         if UCam.stopFun then UCam.stopFun() end
         if UCam.stopBodyColor then UCam.stopBodyColor() end
         if UCam.stopClones then UCam.stopClones() end
-        -- v13.9: cortar el baile y soltar los KeyframeSequence registrados.
+        -- v13.9: cortar el baile (deja los Transform en identidad) y soltar
+        -- los clips decodificados de memoria.
         if UCam.stopEmote then pcall(UCam.stopEmote) end
         if UCam.EmoteCodec then pcall(UCam.EmoteCodec.release) end
         -- v13.7: soltar la camara del Replay y borrar los rigs fantasma
@@ -37,7 +38,10 @@ function UCam.Unload()
         if UCam.demoStop then pcall(UCam.demoStop) end
         UCam.DemoCamera = nil
         if UCam.restoreAllPlayers then UCam.restoreAllPlayers() end
-        if UCam.propAnimStop then UCam.propAnimStop() end
+        -- v14: quitar el modelo prestado (devuelve el cuerpo a la vista) y
+        -- soltar los tracks de animación de los props antes de destruir.
+        if UCam.modelSwapStop then pcall(UCam.modelSwapStop, true) end
+        if UCam.propAnimStopAll then UCam.propAnimStopAll() end
         if UCam.destroyGreenScreen then UCam.destroyGreenScreen() end
         if UCam.destroyLetterbox then UCam.destroyLetterbox() end
         if UCam.destroyVignetteGui then UCam.destroyVignetteGui() end

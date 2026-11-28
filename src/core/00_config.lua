@@ -323,9 +323,9 @@ UCam.SlowMotion = {
 }
 
 -- ============================================================
--- v13.8: EMOTES LOCALES POR PERSONAJE
--- Un baile por personaje, cargado en el Animator del jugador local.
--- Nada de remotes: no se envia nada al servidor y los demas
+-- v13.9.1: EMOTES LOCALES POR PERSONAJE
+-- Un baile por personaje, que el propio UCam escribe en los Motor6D del
+-- rig. Nada de remotes: no se envia nada al servidor y los demas
 -- jugadores no ven el baile. La clave de Dances es el atributo
 -- "Character" del modelo (el mismo que lee el Animate del juego),
 -- no el nombre del jugador.
@@ -335,13 +335,13 @@ UCam.Emotes = {
     AutoPlay     = true,      -- al equipar el personaje, baila solo
     CancelOnMove = true,      -- caminar o saltar corta el baile
     Loop         = true,      -- repetir hasta cancelar
+    Speed        = 1,         -- 0.25 a 2, multiplica el ritmo del clip
     Key          = "G",       -- nombre de Enum.KeyCode, configurable
-    Priority     = "Action4", -- por encima de walk/run del juego
-    Priorities   = { "Action", "Action2", "Action3", "Action4", "Movement", "Idle" },
-    -- v13.9: el baile viaja dentro de UCam (Pack) y se registra en tu
-    -- cliente con KeyframeSequenceProvider. AnimationId queda solo como
-    -- respaldo para quien es dueno de su propia experiencia.
-    Source       = "local",   -- "local" (empaquetado) o "asset" (AnimationId)
+    -- "local" = el baile empaquetado viaja dentro de UCam y lo maneja
+    -- EmoteDriver (cualquier juego, sin permisos de assets).
+    -- "asset" = AnimationId por el Animator, solo en experiencias
+    -- autorizadas por el dueño del asset.
+    Source       = "local",
     Dances       = {
         Amy      = { Pack = "emotes/amy.lua",      AnimationId = "rbxassetid://100087556277798" },
         Sonic    = { Pack = "emotes/sonic.lua",    AnimationId = "rbxassetid://105029386873522" },
@@ -350,7 +350,8 @@ UCam.Emotes = {
     _track     = nil,
     _anim      = nil,
     _character = nil,
-    _source    = nil,
+    _mode      = nil,
+    _match     = nil,
     _preparing = false,
 }
 
@@ -592,6 +593,13 @@ UCam.Spectate = {
     HideSelf     = true,
     Yaw          = 0,
     Pitch        = 0,
+    -- v14: ajustes propios del estilo "Sobre hombro" (antes estaban escritos
+    -- a mano dentro del cálculo de la cámara y no se podían tocar).
+    Shoulder     = {
+        Side   = "Derecho",
+        Sides  = { "Derecho", "Izquierdo" },
+        Offset = 1.5,
+    },
     -- v7 expansiones
     AntiClip     = false,    -- empuja la cámara fuera de las paredes (raycast)
     AutoJump     = true,     -- si el target pierde personaje, salta al siguiente
@@ -989,25 +997,61 @@ UCam.Props = {
 }
 
 -- ============================================================
--- v12.5: ANIMADOR DE PROPS — timeline de keyframes local.
--- Cada keyframe guarda las CFrames de los props capturados en un
--- tiempo dado. "Todos" anima el conjunto; "Prop" anima solo el
--- seleccionado, así varios props pueden tener ritmos distintos.
+-- v14: ANIMADOR DE PROPS — reproduce las animaciones que trae el
+-- modelo importado (instancias Animation dentro del asset) en vez
+-- de una timeline de keyframes. Cada prop puede tener su propia
+-- animación en loop, o se aplica la misma a todos.
+--
+-- Aviso: cargar un AnimationId ajeno depende de los permisos de
+-- Roblox (asset del creador del juego o animación libre). Por eso el
+-- módulo informa cuál cargó y cuál no, en vez de fallar en silencio.
 -- ============================================================
 UCam.PropAnim = {
-    Enabled      = false,
-    Scope        = "Todos",          -- "Todos" | "Prop seleccionado"
+    Scope        = "Prop seleccionado",   -- "Todos" | "Prop seleccionado"
     Scopes       = { "Todos", "Prop seleccionado" },
-    Duration     = 6,
-    Loop         = false,
-    Easing       = "Smooth",
-    Easings      = { "Linear", "Smooth", "Sin", "Expo", "Bounce", "Elastic", "Back" },
-    Keyframes    = {},               -- { { t = number, poses = { [index] = CFrame } } }
-    Playing      = false,
-    StartTime    = 0,
-    Playhead     = 0,
-    _conn        = nil,
-    _lastTime    = 0,
+    Loop         = true,
+    Speed        = 1,
+    Fade         = 0.15,
+    Priority     = "Action4",
+    Priorities   = { "Idle", "Movement", "Action", "Action2", "Action3", "Action4", "Core" },
+    PrepareRig   = true,          -- crea Animator y desancla extremidades
+    Clips        = {},            -- última lista escaneada: { { name, id } }
+    ClipLabels   = { "(ninguna)" },
+    SelectedClip = 0,             -- índice en Clips
+    ManualId     = "",            -- rbxassetid:// pegado a mano
+    _playing     = {},            -- [Model] = { track, anim, name, id }
+}
+
+-- ============================================================
+-- v14: REEMPLAZO DE MODELO LOCAL — solo para ti: tu personaje se
+-- oculta en tu cliente y un modelo importado (prop) lo sigue con
+-- una de sus animaciones en bucle. El servidor no se entera: no se
+-- toca el Humanoid ni se envía nada.
+-- ============================================================
+UCam.ModelSwap = {
+    Active        = false,
+    Source        = "Prop colocado",   -- "Prop colocado" | "ID de asset"
+    Sources       = { "Prop colocado", "ID de asset" },
+    PropIndex     = 0,                 -- prop prestado de UCam.Props
+    AssetId       = "",
+    OwnsModel     = false,             -- true si el módulo creó el prop
+    HideBody      = true,
+    HideName      = true,
+    Loop          = true,
+    Speed         = 1,
+    Height        = 0,                 -- studs en Y (mundo)
+    Rotation      = 0,                 -- yaw extra en grados
+    Offset        = Vector3.new(),     -- offset local del modelo
+    Scale         = 1,
+    Clip          = 0,                 -- animación elegida del modelo
+    Clips         = {},
+    ClipLabels    = { "(ninguna)" },
+    Model         = nil,
+    _character    = nil,
+    _hidden       = {},                -- [BasePart] = { Transparency, CastShadow }
+    _display      = nil,               -- DisplayDistanceType original
+    _conn         = nil,
+    _charConns    = {},
 }
 
 -- ============================================================

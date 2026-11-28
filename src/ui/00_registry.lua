@@ -25,6 +25,7 @@ UCam._uiBuilders = {
     "clones",
     "bodycolor",
     "emotes",
+    "modelo",
     "props",
     "propsanim",
     "replay",

@@ -1,10 +1,10 @@
 -- ============================================================
--- Universal Camera Pro v12.5 · ui/propsanim
--- Pestaña Animador: línea de tiempo de keyframes para los props.
+-- Universal Camera Pro v14 · ui/propsanim
+-- Pestaña Animador: reproduce las animaciones que trae cada prop.
 --
--- Permite animar el conjunto de props a la vez o cada uno por separado
--- (alcance "Prop seleccionado"), con duración, easing, loop y atajo de
--- teclado para reproducir.
+-- Sustituye a la timeline de keyframes: ahora se escanea el modelo
+-- importado, se listan sus animaciones y se ponen en bucle (una por
+-- prop, o la misma en todos). También acepta un ID pegado a mano.
 -- ============================================================
 local UCam = _G.UCam
 
@@ -12,25 +12,82 @@ function UCam.build_propsanim(Window)
     local Tab = Window:CreateTab("🎬 Animador", "film")
     local A = UCam.PropAnim
 
-    local function notifyKeyframes()
-        local lines = UCam.propAnimList()
-        if #lines == 0 then
-            UCam.notify("Animador", "Todavía no hay keyframes.", 4)
-        else
-            UCam.notify("Animador", table.concat(lines, "\n"), 8)
-        end
+    local propDropdown, clipDropdown
+
+    local function refreshClips()
+        pcall(function()
+            local labels = UCam.propAnimClipLabels()
+            clipDropdown:Refresh(labels)
+            if labels[A.SelectedClip] then clipDropdown:Set({ labels[A.SelectedClip] }) end
+        end)
+    end
+
+    local function refreshProps()
+        pcall(function()
+            local items = UCam.getPropsList()
+            propDropdown:Refresh(items)
+            if items[UCam.Props.Selected + 1] then
+                propDropdown:Set({ items[UCam.Props.Selected + 1] })
+            end
+        end)
     end
 
     -- ============================================================
-    -- LÍNEA DE TIEMPO
+    -- ANIMACIONES DEL MODELO
     -- ============================================================
-    Tab:CreateSection("Línea de tiempo")
+    Tab:CreateSection("Animaciones del modelo")
     Tab:CreateParagraph({
         Title = "Cómo funciona",
-        Content = "Mueve los props a la pose que quieras, elige un tiempo y guarda un keyframe. Repite y reproduce: el Animador interpola igual que un editor de video. «Todos» anima el conjunto; «Prop seleccionado» permite que cada prop tenga su propio ritmo.",
+        Content = "Coloca el modelo en 🪑 Props, pulsa «Buscar animaciones» y elige una: se reproduce en bucle sobre ese prop. Cada prop puede tener la suya, así que puedes montar una escena con varios personajes animados a la vez.",
     })
+    Tab:CreateParagraph({
+        Title = "Si una no se mueve",
+        Content = "Roblox solo deja cargar animaciones del creador del juego o animaciones libres. Las demás cargan vacías y el Animador te avisa; no es un fallo del módulo. Usa «Ver estado» para saber cuál falló.",
+    })
+
+    propDropdown = Tab:CreateDropdown({
+        Name = "Prop",
+        Options = UCam.getPropsList(),
+        CurrentOption = { "(ninguno)" },
+        MultipleOptions = false,
+        Callback = function(options)
+            local value = UCam.resolveDropdownValue(options)
+            if not value then return end
+            UCam.selectProp(tonumber(value:match("^(%d+)")) or 0)
+            A.SelectedClip = 0
+            refreshClips()
+        end,
+    })
+    Tab:CreateButton({
+        Name = "🔍 Buscar animaciones del prop",
+        Callback = function()
+            local clips, message = UCam.propAnimScanProp(UCam.Props.Selected)
+            refreshClips()
+            UCam.notify("Animador", message, #clips > 0 and 4 or 6, { important = #clips == 0 })
+        end,
+    })
+    clipDropdown = Tab:CreateDropdown({
+        Name = "Animación",
+        Options = A.ClipLabels,
+        CurrentOption = { A.ClipLabels[1] },
+        MultipleOptions = false,
+        Callback = function(options)
+            local value = UCam.resolveDropdownValue(options)
+            if not value then return end
+            A.SelectedClip = tonumber(value:match("^(%d+)")) or 0
+        end,
+    })
+    Tab:CreateButton({
+        Name = "🔄 Refrescar lista de props",
+        Callback = refreshProps,
+    })
+
+    -- ============================================================
+    -- REPRODUCCIÓN
+    -- ============================================================
+    Tab:CreateSection("Reproducción")
     Tab:CreateDropdown({
-        Name = "Alcance del keyframe",
+        Name = "Aplicar a",
         Options = A.Scopes,
         CurrentOption = { A.Scope },
         MultipleOptions = false,
@@ -39,92 +96,39 @@ function UCam.build_propsanim(Window)
             if v then A.Scope = v end
         end,
     })
-    Tab:CreateSlider({
-        Name = "Duración total", Range = { 0.5, 60 }, Increment = 0.5, Suffix = " s",
-        CurrentValue = A.Duration,
-        Callback = function(v)
-            A.Duration = v
-            A.Playhead = math.min(A.Playhead or 0, v)
-        end,
-    })
-    Tab:CreateDropdown({
-        Name = "Easing",
-        Options = A.Easings,
-        CurrentOption = { A.Easing },
-        MultipleOptions = false,
-        Callback = function(o)
-            local v = UCam.resolveDropdownValue(o)
-            if v then A.Easing = v end
-        end,
-    })
     Tab:CreateToggle({
         Name = "Loop (repetir)",
         CurrentValue = A.Loop,
-        Callback = function(v) A.Loop = v end,
+        Callback = function(v) UCam.propAnimSetLoop(v) end,
     })
-
-    -- ============================================================
-    -- KEYFRAMES
-    -- ============================================================
-    Tab:CreateSection("Keyframes")
-    local timeSlider
-    timeSlider = Tab:CreateSlider({
-        Name = "Tiempo del keyframe", Range = { 0, 60 }, Increment = 0.1, Suffix = " s",
-        CurrentValue = 0,
-        Callback = function(v)
-            A.Playhead = v
-            -- Previsualiza al mover, sin iniciar la reproducción.
-            if not A.Playing then UCam.propAnimPreview(v) end
+    Tab:CreateSlider({
+        Name = "Velocidad", Range = { 0.1, 3 }, Increment = 0.1, Suffix = "x",
+        CurrentValue = A.Speed,
+        Callback = function(v) UCam.propAnimSetSpeed(v) end,
+    })
+    Tab:CreateDropdown({
+        Name = "Prioridad",
+        Options = A.Priorities,
+        CurrentOption = { A.Priority },
+        MultipleOptions = false,
+        Callback = function(o)
+            local v = UCam.resolveDropdownValue(o)
+            if v then UCam.propAnimSetPriority(v) end
         end,
     })
-
-    Tab:CreateButton({
-        Name = "＋ Guardar keyframe en este tiempo",
-        Callback = function()
-            local ok, msg = UCam.propAnimCapture(A.Playhead)
-            UCam.notify("Animador", msg, ok and 3 or 5, { important = not ok })
-        end,
-    })
-    Tab:CreateButton({
-        Name = "↩ Quitar último keyframe",
-        Callback = function()
-            local ok, msg = UCam.propAnimRemoveLast()
-            UCam.notify("Animador", msg, 3, { important = not ok })
-        end,
-    })
-    Tab:CreateButton({
-        Name = "ℹ️ Ver keyframes",
-        Callback = notifyKeyframes,
-    })
-    Tab:CreateButton({
-        Name = "🗑 Borrar línea de tiempo",
-        Callback = function()
-            UCam.propAnimClear()
-            pcall(function() timeSlider:Set(0) end)
-            UCam.notify("Animador", "Línea de tiempo vacía.")
-        end,
-    })
-
-    -- ============================================================
-    -- REPRODUCCIÓN
-    -- ============================================================
-    Tab:CreateSection("Reproducción")
     Tab:CreateButton({
         Name = "▶ Reproducir animación",
         Callback = function()
-            local ok, msg = UCam.propAnimPlay()
-            UCam.notify("Animador", msg, ok and 3 or 5, { important = not ok })
+            local ok, msg = UCam.propAnimPlaySelected()
+            UCam.notify("Animador", msg, ok and 3 or 6, { important = not ok })
         end,
     })
     Tab:CreateButton({
         Name = "⏹ Detener",
-        Callback = function() UCam.propAnimStop() end,
-    })
-    Tab:CreateButton({
-        Name = "⏮ Volver al inicio",
         Callback = function()
-            UCam.propAnimReset()
-            pcall(function() timeSlider:Set(0) end)
+            if not UCam.propAnimStopAll() then
+                UCam.notify("Animador", "No había nada sonando.", 3)
+            end
         end,
     })
     Tab:CreateKeybind({
@@ -132,13 +136,69 @@ function UCam.build_propsanim(Window)
         CurrentKeybind = "P",
         HoldToInteract = false,
         Callback = function()
-            local ok, msg = UCam.propAnimPlay()
+            local ok, msg = UCam.propAnimPlaySelected()
             if not ok then UCam.notify("Animador", msg, 4, { important = true }) end
         end,
     })
 
+    -- ============================================================
+    -- ID MANUAL
+    -- ============================================================
+    Tab:CreateSection("Animación por ID")
     Tab:CreateParagraph({
-        Title = "Consejo para multitudes",
-        Content = "Duplica props en 🪑 Props, colócalos donde quieras y anima el conjunto. Para que cada uno se mueva a su propio tiempo, guarda keyframes con el alcance «Prop seleccionado».",
+        Title = "Cuando el modelo no trae ninguna",
+        Content = "Pega el ID de una animación (libre o tuya) y se reproduce sobre el prop seleccionado con el mismo bucle y velocidad.",
     })
+    Tab:CreateInput({
+        Name = "ID de animación",
+        PlaceholderText = "Ej: 100087556277798 (o rbxassetid://…)",
+        RemoveTextAfterFocusLost = false,
+        Callback = function(value) A.ManualId = value or "" end,
+    })
+    Tab:CreateButton({
+        Name = "▶ Reproducir ese ID",
+        Callback = function()
+            if A.ManualId == "" then
+                UCam.notify("Animador", "Pega primero un ID de animación.", 4)
+                return
+            end
+            local ok, msg = UCam.propAnimPlay(UCam.Props.Selected, A.ManualId)
+            UCam.notify("Animador", msg, ok and 3 or 6, { important = not ok })
+        end,
+    })
+    Tab:CreateToggle({
+        Name = "Preparar el rig automáticamente",
+        CurrentValue = A.PrepareRig,
+        Callback = function(v) A.PrepareRig = v end,
+    })
+
+    -- ============================================================
+    -- DIAGNÓSTICO
+    -- ============================================================
+    Tab:CreateSection("Estado")
+    Tab:CreateButton({
+        Name = "ℹ️ Ver estado de los props",
+        Callback = function()
+            UCam.notify("Animador", table.concat(UCam.propAnimReport(), "\n"), 8)
+        end,
+    })
+    Tab:CreateButton({
+        Name = "🦴 Volver a anclar el prop",
+        Callback = function()
+            if UCam.propAnimRestoreRig(UCam.Props.Selected) then
+                UCam.notify("Animador", "Prop anclado como estaba antes de animarlo.", 3)
+            else
+                UCam.notify("Animador", "Ese prop no se llegó a preparar.", 4)
+            end
+        end,
+    })
+
+    Tab:CreateParagraph({
+        Title = "¿Quieres ser tú el modelo?",
+        Content = "En la pestaña 🧍 Modelo puedes ocultar tu personaje y vestir un prop importado con una de sus animaciones en bucle, mientras sigues caminando.",
+    })
+
+    UCam.trackConnection(UCam.Players.PlayerAdded:Connect(function()
+        task.defer(refreshProps)
+    end), "ui.propsanim.playerAdded")
 end
