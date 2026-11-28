@@ -2208,6 +2208,109 @@ test("vestir un prop oculta tu cuerpo solo en tu cliente y lo restaura al quitar
     end)
 end)
 
+test("las animaciones guardadas en el modelo (AnimSaves) se listan y suenan", function()
+    withAnimProps(function()
+        local model, index = animProp("RigAnimSaves", {})
+        local saves = newInstance("Folder")
+        saves.Name = "AnimSaves"
+        saves.Parent = model
+        local saved = newInstance("Animation")
+        saved.Name = "Execute Shedlesky 1x"
+        saved.AnimationId = ""
+        saved.Parent = saves
+
+        local clips, msg = UCam.propAnimFindClips(index)
+        eq(#clips, 1, "lista la animacion embebida: " .. tostring(msg))
+        eq(clips[1].name, "Execute Shedlesky 1x", "conserva el nombre del AnimSaves")
+
+        local ok, playMsg = UCam.propAnimPlay(index, 1)
+        truthy(ok, tostring(playMsg))
+        eq(UCam.propAnimStatus(model).playing, true, "el clip embebido se carga sobre su propia instancia")
+        UCam.propAnimStopAll()
+        model:Destroy()
+    end)
+end)
+
+test("vestir dos props seguidos cambia de modelo sin dejar nada a medias", function()
+    withAnimProps(function()
+        local modelA = animProp("SkinA", { { "IdleA" } })
+        local modelB, indexB = animProp("SkinB", { { "IdleB" } })
+        local character = newInstance("Model")
+        local root = newInstance("BasePart")
+        root.Name = "HumanoidRootPart"
+        root.CFrame = CFrame.new(0, 0, 0)
+        root.Parent = character
+        character.Parent = workspace
+
+        local S = UCam.ModelSwap
+        local savedCharacter = UCam.player.Character
+        UCam.player.Character = character
+        S.Source, S.HideBody, S.Clip = "Prop colocado", true, 1
+        S.TargetPlayer, S.TargetLabel = nil, "Yo mismo"
+
+        local ok, msg = UCam.modelSwapStart({ propIndex = 1 })
+        truthy(ok, msg)
+        eq(S.Model, modelA, "viste el primero")
+
+        ok, msg = UCam.modelSwapStart({ propIndex = indexB })
+        truthy(ok, msg)
+        eq(S.Model, modelB, "el segundo reemplaza al primero sin error")
+        eq(UCam.propAnimStatus(modelA).playing, false, "el track del primero se solto")
+        eq(UCam.propAnimStatus(modelB).playing, true, "el bucle arranca en el nuevo")
+
+        UCam.modelSwapStop()
+        UCam.player.Character = savedCharacter
+        character:Destroy()
+        modelA:Destroy()
+        modelB:Destroy()
+    end)
+end)
+
+test("el modelo se puede vestir sobre otro jugador solo en tu cliente", function()
+    withAnimProps(function()
+        local model = animProp("SkinOtro", { { "Idle" } })
+
+        local other = newInstance("Player")
+        other.Name, other.DisplayName = "otro", "Otro Jugador"
+        other.Parent = workspace
+        local character = newInstance("Model")
+        local root = newInstance("BasePart")
+        root.Name = "HumanoidRootPart"
+        root.CFrame = CFrame.new(0, 0, 0)
+        root.Transparency = 0
+        root.Parent = character
+        character.Parent = workspace
+        other.Character = character
+
+        local mine = newInstance("Model")
+        local myRoot = newInstance("BasePart")
+        myRoot.Name = "HumanoidRootPart"
+        myRoot.CFrame = CFrame.new(0, 0, 0)
+        myRoot.Transparency = 0
+        myRoot.Parent = mine
+        mine.Parent = workspace
+        local savedCharacter = UCam.player.Character
+        UCam.player.Character = mine
+
+        local S = UCam.ModelSwap
+        S.Source, S.HideBody, S.Clip = "Prop colocado", true, 1
+        S.TargetPlayer = other
+
+        local ok, msg = UCam.modelSwapStart({ propIndex = 1 })
+        truthy(ok, msg)
+        eq(root.Transparency, 1, "se oculta el cuerpo del otro jugador")
+        eq(myRoot.Transparency, 0, "el tuyo sigue visible")
+
+        UCam.modelSwapStop()
+        eq(root.Transparency, 0, "el cuerpo del otro vuelve a verse")
+        S.TargetPlayer = nil
+        UCam.player.Character = savedCharacter
+        character:Destroy()
+        mine:Destroy()
+        model:Destroy()
+    end)
+end)
+
 -- ============================================================
 -- RESULTADO
 -- ============================================================

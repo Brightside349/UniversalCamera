@@ -32,10 +32,56 @@ function UCam.build_modelo(Window)
     -- ============================================================
     -- VESTIR
     -- ============================================================
-    Tab:CreateSection("Vestir tu personaje")
+    Tab:CreateSection("Vestir")
     Tab:CreateParagraph({
         Title = "Solo tú lo ves",
-        Content = "Tu cuerpo se oculta en tu cliente y el modelo importado sigue tus pasos con la animación que elijas en bucle. El Humanoid y el servidor no se tocan: sigues moviéndote, saltando y girando como siempre.",
+        Content = "El cuerpo del objetivo se oculta en tu cliente y el modelo importado sigue sus pasos con la animación que elijas en bucle. El Humanoid y el servidor no se tocan: el jugador sigue moviéndose como siempre y nadie más ve el cambio.",
+    })
+
+    -- v14.1: el reemplazo ya no es solo sobre ti. Sigue siendo local: se
+    -- oculta el personaje del objetivo en TU cliente y el prop le sigue.
+    local targetDropdown
+    local function getTargetOptions()
+        local labels = UCam.getPlayerLabels()
+        table.insert(labels, 1, "Yo mismo")
+        return labels
+    end
+    local function refreshTargets()
+        if not targetDropdown then return end
+        pcall(function()
+            local options = getTargetOptions()
+            local current = S.TargetLabel or "Yo mismo"
+            local found = false
+            for _, label in ipairs(options) do
+                if label == current then found = true break end
+            end
+            if not found then
+                current = "Yo mismo"
+                S.TargetLabel, S.TargetPlayer = current, nil
+            end
+            targetDropdown:Refresh(options)
+            targetDropdown:Set({ current })
+        end)
+    end
+    targetDropdown = Tab:CreateDropdown({
+        Name = "Objetivo (solo visual)",
+        Options = getTargetOptions(),
+        CurrentOption = { S.TargetLabel or "Yo mismo" },
+        MultipleOptions = false,
+        Callback = function(options)
+            local value = UCam.resolveDropdownValue(options)
+            if not value or value == S.TargetLabel then return end
+            S.TargetLabel = value
+            S.TargetPlayer = (value ~= "Yo mismo") and UCam.findPlayerByLabel(value) or nil
+            if value ~= "Yo mismo" and not S.TargetPlayer then
+                S.TargetLabel = "Yo mismo"
+                UCam.notify("Modelo", "Ese jugador ya no está: objetivo vuelto a ti.", 4)
+            end
+            if S.Active then
+                UCam.modelSwapStop(true)
+                UCam.notify("Modelo", "Objetivo cambiado: pulsa Vestir para aplicarlo.", 4)
+            end
+        end,
     })
     Tab:CreateDropdown({
         Name = "Origen del modelo",
@@ -65,7 +111,7 @@ function UCam.build_modelo(Window)
         Callback = function(value) S.AssetId = value or "" end,
     })
     Tab:CreateButton({
-        Name = "👕 Vestir mi personaje",
+        Name = "👕 Vestir al objetivo",
         Callback = function()
             local ok, msg = UCam.modelSwapStart()
             refreshClips()
@@ -73,7 +119,7 @@ function UCam.build_modelo(Window)
         end,
     })
     Tab:CreateButton({
-        Name = "↩️ Quitar y restaurar mi cuerpo",
+        Name = "↩️ Quitar y restaurar el cuerpo",
         Callback = function()
             if not UCam.modelSwapStop() then
                 UCam.notify("Modelo", "No había ningún modelo vestido.", 3)
@@ -81,7 +127,7 @@ function UCam.build_modelo(Window)
         end,
     })
     Tab:CreateToggle({
-        Name = "Ocultar mi cuerpo",
+        Name = "Ocultar el cuerpo del objetivo",
         CurrentValue = S.HideBody,
         Callback = function(v)
             S.HideBody = v
@@ -197,5 +243,9 @@ function UCam.build_modelo(Window)
 
     UCam.trackConnection(UCam.Players.PlayerAdded:Connect(function()
         task.defer(refreshProps)
+        task.defer(refreshTargets)
     end), "ui.modelo.playerAdded")
+    UCam.trackConnection(UCam.Players.PlayerRemoving:Connect(function()
+        task.defer(refreshTargets)
+    end), "ui.modelo.playerRemoving")
 end

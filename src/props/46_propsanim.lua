@@ -130,8 +130,13 @@ function UCam.propAnimFindClips(target)
     for _, desc in ipairs(model:GetDescendants()) do
         if desc:IsA("Animation") then
             local id = normalizeId(desc.AnimationId)
-            if id and not seen[id] then
-                seen[id] = true
+            -- v14.1: las animaciones guardadas en el modelo (carpeta
+            -- AnimSaves del Animation Editor) viajan SIN AnimationId: el
+            -- clip va embebido en la propia instancia. Descartarlas por no
+            -- tener id dejaba fuera justo los modelos que sí traen bailes.
+            local key = id or desc
+            if not seen[key] then
+                seen[key] = true
                 local name = desc.Name
                 if name == "" or name == "Animation" then
                     -- Sin nombre útil: usar el contenedor (Idle/, Run/…)
@@ -139,7 +144,7 @@ function UCam.propAnimFindClips(target)
                     name = (holder and holder.Name ~= "" and holder.Name ~= model.Name)
                         and holder.Name or ("Animación " .. #clips + 1)
                 end
-                clips[#clips + 1] = { name = name, id = id }
+                clips[#clips + 1] = { name = name, id = id, instance = id and nil or desc }
             end
         end
     end
@@ -313,7 +318,7 @@ function UCam.propAnimPlay(target, clipRef)
     end
 
     -- Resolver qué animación toca: índice (se escanea ese modelo) o ID.
-    local id, clipName
+    local id, clipName, clipInstance
     if type(clipRef) == "string" and normalizeId(clipRef) then
         id = normalizeId(clipRef)
         clipName = id
@@ -327,7 +332,7 @@ function UCam.propAnimPlay(target, clipRef)
         if not clip then
             return false, ("Ese modelo no tiene una animación #%d."):format(index)
         end
-        id, clipName = clip.id, clip.name
+        id, clipName, clipInstance = clip.id, clip.name, clip.instance
     end
 
     local okRig, info = true, nil
@@ -341,19 +346,27 @@ function UCam.propAnimPlay(target, clipRef)
 
     UCam.propAnimStop(model)
 
-    local anim = Instance.new("Animation")
-    anim.Name = "UCamPropAnim"
-    anim.AnimationId = id
+    -- Sin ID (AnimSaves) el clip viaja embebido en la instancia del modelo:
+    -- se carga esa misma Animation en vez de fabricar una vacía.
+    local anim = clipInstance
+    if id then
+        anim = Instance.new("Animation")
+        anim.Name = "UCamPropAnim"
+        anim.AnimationId = id
+    end
+    if not anim then
+        return false, "Esa animación ya no existe dentro del modelo."
+    end
 
     local okLoad, track = pcall(function() return animator:LoadAnimation(anim) end)
     if not okLoad or not track then
-        pcall(function() anim:Destroy() end)
-        return false, ("Roblox no dejó cargar %s. Suele ser un asset privado o no libre: prueba otra animación del modelo."):format(id)
+        if id then pcall(function() anim:Destroy() end) end
+        return false, ("Roblox no dejó cargar %s. Suele ser un asset privado o no libre: prueba otra animación del modelo."):format(tostring(id or clipName))
     end
 
     track.Looped = A.Loop == true
     pcall(function() track.Priority = priorityEnum(A.Priority) end)
-    if UCam.trackInstance then UCam.trackInstance(anim, "PropAnim:animation") end
+    if id and UCam.trackInstance then UCam.trackInstance(anim, "PropAnim:animation") end
 
     A._playing[model] = {
         track = track, anim = anim, name = clipName, id = id,

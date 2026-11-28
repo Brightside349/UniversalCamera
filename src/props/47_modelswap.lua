@@ -46,6 +46,19 @@ local function myCharacter()
     return player and player.Character or nil
 end
 
+-- v14.1: el modelo también se puede vestir sobre OTRO jugador, siempre solo
+-- en tu cliente. S.TargetPlayer nil significa "yo mismo".
+local function targetPlayer()
+    local target = S.TargetPlayer
+    if target and target.Parent then return target end
+    return UCam.player
+end
+
+local function targetCharacter()
+    local player = targetPlayer()
+    return player and player.Character or nil
+end
+
 local function characterRoot(character)
     if not character then return nil end
     local root = character:FindFirstChild("HumanoidRootPart")
@@ -86,7 +99,7 @@ local function restoreCharacter()
     end
     table.clear(S._hidden)
 
-    local character = myCharacter()
+    local character = S._character or myCharacter()
     local humanoid = character and character:FindFirstChildOfClass("Humanoid")
     if humanoid and S._display ~= nil then
         pcall(function() humanoid.DisplayDistanceType = S._display end)
@@ -164,7 +177,16 @@ local function updateSwap(dt)
         return
     end
 
-    local character = myCharacter()
+    -- Si el objetivo era otro jugador y se fue del juego, no heredar su modelo.
+    if S.TargetPlayer and not S.TargetPlayer.Parent then
+        UCam.modelSwapStop(true)
+        if UCam.notify then
+            UCam.notify("Modelo", "El jugador objetivo salió del juego; modelo quitado.", 4)
+        end
+        return
+    end
+
+    local character = targetCharacter()
     local root = characterRoot(character)
     if not root then return end
 
@@ -190,7 +212,7 @@ local function startLoop()
     UCam.trackConnection(S._conn, "ModelSwap:follow")
 
     -- Al respawnear hay que ocultar el personaje nuevo; el modelo se queda.
-    local player = UCam.player
+    local player = targetPlayer()
     S._charConns = {
         player.CharacterAdded:Connect(function(character)
             task.defer(function()
@@ -227,14 +249,23 @@ function UCam.modelSwapScan()
     return clips
 end
 
---- Viste tu personaje con un prop colocado o con un asset nuevo.
+--- Viste al objetivo (tú u otro jugador) con un prop colocado o un asset nuevo.
 -- @param options {propIndex=, assetId=} (si se omite, usa el estado de la UI)
 function UCam.modelSwapStart(options)
     options = options or {}
 
-    local character = myCharacter()
+    -- v14.1: soltar el modelo anterior ANTES de importar el nuevo. Antes se
+    -- importaba primero y el stop posterior (que borra el prop viejo de la
+    -- lista y repone transparencias) podía reventar a mitad: el prop nuevo
+    -- quedaba tirado en el mundo y el vestido no llegaba a aplicarse.
+    if S.Active then UCam.modelSwapStop(true) end
+
+    local character = targetCharacter()
     local root = characterRoot(character)
     if not root then
+        if S.TargetPlayer and S.TargetPlayer.Parent then
+            return false, S.TargetPlayer.DisplayName .. " no tiene personaje activo ahora."
+        end
         return false, "Sin personaje: espera a aparecer en el juego."
     end
 
@@ -262,10 +293,8 @@ function UCam.modelSwapStart(options)
         return false, "El modelo no se pudo resolver."
     end
 
-    -- Cambiar de modelo: soltar el anterior antes de vestir el nuevo. Si el
-    -- anterior era nuestro, se borra de la lista y los índices bailan, así
-    -- que el índice se vuelve a buscar después.
-    if S.Active then UCam.modelSwapStop(true) end
+    -- El índice se busca por instancia: al soltar el modelo viejo los
+    -- índices de la lista de props pueden haberse desplazado.
     for i, item in ipairs(UCam.Props.Items) do
         if item.model == model then
             S.PropIndex = i
@@ -279,20 +308,33 @@ function UCam.modelSwapStart(options)
     S.Active = true
     S._accum = 0
 
-    if UCam.propAnimPrepareRig then UCam.propAnimPrepareRig(model) end
-    UCam.modelSwapScan()
-    if S.Scale and S.Scale ~= 1 then UCam.modelSwapSetScale(S.Scale) end
+    -- Cada etapa es independiente: un fallo preparando el rig o arrancando el
+    -- bucle no debe dejar el modelo a medias ni reventar el botón de la UI.
+    local warning
+    if UCam.propAnimPrepareRig then
+        local okRig, rigErr = pcall(UCam.propAnimPrepareRig, model)
+        if not okRig then warning = "El rig no se pudo preparar: " .. tostring(rigErr) end
+    end
+    pcall(UCam.modelSwapScan)
+    if S.Scale and S.Scale ~= 1 then pcall(UCam.modelSwapSetScale, S.Scale) end
 
     placeModel(model, CFrame.new(0, S.Height or 0, 0) * root.CFrame)
 
     if S.HideBody ~= false then hideCharacter(character) end
     startLoop()
 
-    if (S.Clip or 0) > 0 then UCam.modelSwapPlay(S.Clip) end
+    if (S.Clip or 0) > 0 then
+        local okPlay, playErr = pcall(UCam.modelSwapPlay, S.Clip)
+        if not okPlay then warning = "La animación no arrancó: " .. tostring(playErr) end
+    end
 
     local clips = #S.Clips
-    return true, ("Modelo vestido%s. Elige una de sus %d animaciones para el bucle."):format(
-        owns and " (importado aquí)" or "", clips)
+    local who = (S.TargetPlayer and S.TargetPlayer.Parent)
+        and (" sobre " .. S.TargetPlayer.DisplayName) or ""
+    local msg = ("Modelo vestido%s%s. Elige una de sus %d animaciones para el bucle."):format(
+        owns and " (importado aquí)" or "", who, clips)
+    if warning then msg = msg .. " Aviso: " .. warning end
+    return true, msg
 end
 
 --- Quita el modelo y devuelve tu cuerpo a la normalidad.
@@ -304,7 +346,9 @@ function UCam.modelSwapStop(silent)
     releaseModel()
     S._character = nil
     if wasActive and not silent and UCam.notify then
-        UCam.notify("Modelo", "Tu personaje volvió a la normalidad.", 3)
+        local who = (S.TargetPlayer and S.TargetPlayer.Parent)
+            and ("El cuerpo de " .. S.TargetPlayer.DisplayName) or "Tu personaje"
+        UCam.notify("Modelo", who .. " volvió a la normalidad.", 3)
     end
     return wasActive
 end
@@ -349,7 +393,7 @@ function UCam.modelSwapHideBody(enabled)
     S.HideBody = enabled == true
     if not S.Active then return false end
     if S.HideBody then
-        hideCharacter(myCharacter())
+        hideCharacter(targetCharacter())
     else
         restoreCharacter()
     end
@@ -385,7 +429,7 @@ end
 
 function UCam.modelSwapStatus()
     local model = S.Model
-    local character = myCharacter()
+    local character = targetCharacter()
     local hidden = 0
     for _ in pairs(S._hidden) do hidden = hidden + 1 end
     return {

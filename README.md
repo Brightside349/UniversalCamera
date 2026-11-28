@@ -430,7 +430,7 @@ para filmar tomas de camara.
 - Pruebas headless: 29 (round-trip de los tres packs, muestreo, caché, 404,
   `Transform`/identidad, rig sin juntas, baile sin `Animator`, velocidad y
   bucle en caliente, corte al andar/saltar/morir y cambio de personaje).
-- El Loader apunta al tag `v14.0.0`.
+- El Loader apunta al tag `v14.1.0`.
 
 ### v14
 
@@ -478,7 +478,23 @@ para filmar tomas de camara.
   extremidades sueltas, loop independiente por prop, alcance `Todos`, ID
   manual, índice inexistente y vestir/restaurar el personaje).
 
-> Version estable: `v14.0.0`.
+### v14.1
+
+- **AnimSaves**: las animaciones guardadas dentro del modelo (carpeta
+  `AnimSaves` del Animation Editor) viajan sin `AnimationId`, y el escáner del
+  Animador las descartaba justo por eso: modelos que sí traen bailes salían
+  como si no trajeran ninguno. Ahora se listan con su nombre y se cargan sobre
+  su propia instancia, sin fabricar una `Animation` vacía.
+- **Re-vestido**: cambiar de modelo mientras llevas uno puesto importaba el
+  prop nuevo y soltaba el viejo después; si ese paso fallaba, el prop quedaba
+  tirado en el mundo y el vestido no se aplicaba. Ahora el modelo anterior se
+  suelta primero y cada etapa (rig, escaneo, bucle) avisa por separado sin
+  reventar el botón.
+- **Objetivo elegible** en 🧍 Modelo: el reemplazo visual ya no es solo sobre
+  ti, también sobre otro jugador (siempre solo en tu cliente). Si el objetivo
+  se va del juego, el modelo se quita en vez de heredarse sobre ti.
+
+> Version estable: `v14.1.0`.
 >
 > Novedades v11: pestaña 🪑 Props (spawn por ID, mover con cámara, rotar,
 > escalar, snap al suelo, colisión y persistencia), eliminación de opciones
@@ -488,7 +504,7 @@ para filmar tomas de camara.
 
 Pega el contenido de `Loader.lua` en el entorno de ejecucion. El Loader
 descarga las partes de `src/` desde GitHub raw y usa jsDelivr como fallback.
-La version publicada apunta al tag `v14.0.0`.
+La version publicada apunta al tag `v14.1.0`.
 
 Para probar una rama de desarrollo, cambia temporalmente:
 
@@ -499,7 +515,7 @@ local VERSION = "main"
 Para una ejecucion reproducible, conserva un tag:
 
 ```lua
-local VERSION = "v14.0.0"
+local VERSION = "v14.1.0"
 ```
 
 ## Interfaz (v13)

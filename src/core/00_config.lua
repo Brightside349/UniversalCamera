@@ -1035,6 +1035,8 @@ UCam.ModelSwap = {
     PropIndex     = 0,                 -- prop prestado de UCam.Props
     AssetId       = "",
     OwnsModel     = false,             -- true si el módulo creó el prop
+    TargetPlayer  = nil,               -- v14.1: nil = tú mismo; si no, ese Player
+    TargetLabel   = "Yo mismo",        -- etiqueta del desplegable de objetivo
     HideBody      = true,
     HideName      = true,
     Loop          = true,
