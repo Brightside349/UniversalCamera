@@ -1,27 +1,28 @@
 -- ============================================================
--- Universal Camera Pro v13.9 · emotes/00_codec
--- Convierte un baile empaquetado de UCam en un Animation que se
--- reproduce en TU cliente sin descargar ningun asset de Roblox.
+-- Universal Camera Pro v13.9.1 · emotes/00_codec
+-- Convierte un baile empaquetado de UCam en un clip de poses y lo
+-- muestrea en el tiempo. No crea instancias ni usa el Animator.
 --
--- Por que existe: desde 2025 las animaciones son assets
--- "Restricted". Solo cargan en experiencias a las que el dueno
--- del asset dio permiso, y ese permiso lo concede el dueno del
--- asset sobre una experiencia que puede editar. Un creador que
--- inyecta UCam en un juego ajeno no puede autorizar nada, y el
--- juego no puede autorizar su asset en nombre de otro.
+-- Por que ya no se registra la KeyframeSequence: la API existe y
+-- devuelve un hash, pero el id "cannot be used outside of Studio" y en
+-- juego publicado el llamamiento lanza "RegisterKeyframeSequence can only
+-- be called in Studio". Comprobado con v13.9.0 en el juego real: la
+-- descarga, el base64 y la construccion funcionaban; el muro era esa
+-- llamada.
 --
--- Solucion: el baile viaja dentro del script.
---   base64 -> KeyframeSequence -> RegisterKeyframeSequence -> hash
--- Ese hash se usa como Animation.AnimationId y solo existe en
--- este cliente, asi que no hay asset, no hay serverplaceid y no
--- hay permiso que pedir. Nada se envia al servidor.
+-- Lo que si funciona en cualquier juego: el motor de animacion escribe el
+-- resultado de cada junta en Motor6D.Transform, y Transform es la propia
+-- CFrame LOCAL de la pose en la clip. Medido en Studio sobre el rig de
+-- Amy: error 0.00 grados y <=0.007 studs con peso 1.0. Asi que bailar es
+-- copiar CFrames, sin asset, sin permiso y sin APIs de Studio.
 --
--- Formato del payload (little endian):
+-- Formato del payload (little endian, lo mismo que exporta el place):
 --   u8 version (1) | u8 fps | u16 poses | u16 frames
 --   por pose: u16 parent (0xFFFF = raiz) | u8 flags (bit0 = tiene
 --             posicion) | u8 largo | nombre utf8
 --   por frame, por pose: i16 x3 = grados * QUANT
 --             y si flags.bit0: i16 x3 = studs * 1000
+-- El padre se ignora al leer: la pose local ya es el delta de esa junta.
 --
 -- Dependencias: UCam.BASE / UCam.FALLBACK_BASE (Loader).
 -- ============================================================
@@ -32,18 +33,13 @@ UCam.EmoteCodec = Codec
 
 local QUANT = 24          -- 1/24 de grado (error maximo 0.042°)
 local POS_SCALE = 1000    -- milesimas de stud
-local ROOT = 0xFFFF
 local VERSION = 1
-local FRAMES_PER_CHUNK = 24  -- frames construidos antes de ceder el frame
 
--- Cache: key del personaje -> { hash, sequence }
-Codec._packs = {}
+-- Cache: key del personaje -> clip decodificado.
+Codec._clips = {}
 -- Cache del payload ya descargado, para no repetir la peticion al cambiar
 -- de personaje o reintentar un baile.
 Codec._sources = {}
--- Bailes en construccion y su progreso 0..1 (para la UI).
-Codec._building = {}
-Codec._progress = {}
 
 local B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
 local INV = {}
@@ -90,12 +86,10 @@ function Codec.base64Decode(text)
     return table.concat(parts)
 end
 
---- Construye el KeyframeSequence a partir del payload ya decodificado.
--- Crea miles de Pose (poses x frames), así que se construye por tandas y
--- cede el frame: sin esto, el primer play congelaba el cliente ~1 s.
--- Puede hacer yield. @param onProgress opcional, funcion(peso 0..1)
--- @return KeyframeSequence | nil, error
-function Codec.build(data, onProgress)
+--- Decodifica el payload en un clip listo para muestrear.
+-- No hace yield y no crea instancias: solo se queda con el binario y el
+-- desplazamiento de cada cuadro, y las CFrames se arman al pedirlas.
+function Codec.decode(data)
     if type(data) ~= "string" or #data < 8 then return nil, "payload vacio" end
 
     local ok, version, fps, poseCount, frameCount = pcall(string.unpack, "<BBI2I2", data, 1)
@@ -109,187 +103,152 @@ function Codec.build(data, onProgress)
     -- Cabecera: u8 + u8 + u16 + u16 = 6 bytes, asi que el primer registro
     -- empieza en la posicion 7 (string.unpack es 1-based).
     local pos = 7
-    local poses = table.create(poseCount)
+    local names = table.create(poseCount)
+    local hasPos = table.create(poseCount)
+    local stride = 0
     for i = 1, poseCount do
-        local parent, flags, nameLen, nextPos = string.unpack("<I2BB", data, pos)
+        local _, flags, nameLen, nextPos = string.unpack("<I2BB", data, pos)
         pos = nextPos
-        local name = string.sub(data, pos, pos + nameLen - 1)
+        names[i] = string.sub(data, pos, pos + nameLen - 1)
         pos = pos + nameLen
-        poses[i] = {
-            parent = parent,
-            hasPos = bit32.band(flags, 1) == 1,
-            name = name,
-        }
+        hasPos[i] = bit32.band(flags, 1) == 1
+        stride += 6 + (hasPos[i] and 6 or 0)
     end
 
-    local sequence = Instance.new("KeyframeSequence")
-    sequence.Name = "UCamEmotePack"
-    sequence.Loop = true
+    return {
+        fps = fps,
+        count = poseCount,
+        frameCount = frameCount,
+        names = names,
+        hasPos = hasPos,
+        stride = stride,
+        framesAt = pos,
+        duration = (frameCount - 1) / fps,
+        data = data,
+    }
+end
 
-    for frame = 0, frameCount - 1 do
-        local keyframe = Instance.new("Keyframe")
-        keyframe.Time = frame / fps
+--- Escribe en `out` la CFrame de cada junta en el tiempo t (segundos).
+function Codec.sample(clip, t, out)
+    local last = clip.frameCount - 1
+    local position = t * clip.fps
+    if position < 0 then position = 0 elseif position > last then position = last end
+    local i0 = math.floor(position)
+    local i1 = i0 < last and i0 + 1 or last
+    local alpha = position - i0
 
-        local created = table.create(poseCount)
-        for i = 1, poseCount do
-            local poseInfo = poses[i]
-            local rx, ry, rz, nextPos = string.unpack("<i2i2i2", data, pos)
+    local data = clip.data
+    local cursor0 = clip.framesAt + i0 * clip.stride
+    local cursor1 = clip.framesAt + i1 * clip.stride
 
-            local cf
-            if poseInfo.hasPos then
-                local px, py, pz, afterPos = string.unpack("<i2i2i2", data, nextPos)
-                cf = CFrame.new(px / POS_SCALE, py / POS_SCALE, pz / POS_SCALE)
-                    * CFrame.fromEulerAnglesXYZ(math.rad(rx / QUANT), math.rad(ry / QUANT), math.rad(rz / QUANT))
-                pos = afterPos
-            else
-                cf = CFrame.fromEulerAnglesXYZ(math.rad(rx / QUANT), math.rad(ry / QUANT), math.rad(rz / QUANT))
-                pos = nextPos
-            end
+    for j = 1, clip.count do
+        local r0x, r0y, r0z, after0 = string.unpack("<i2i2i2", data, cursor0)
+        local r1x, r1y, r1z, after1 = string.unpack("<i2i2i2", data, cursor1)
 
-            local pose = Instance.new("Pose")
-            pose.Name = poseInfo.name
-            pose.CFrame = cf
-            pose.Weight = 1
-            pose.EasingStyle = Enum.PoseEasingStyle.Linear
-            created[i] = pose
+        local cf0 = CFrame.fromEulerAnglesXYZ(
+            math.rad(r0x / QUANT), math.rad(r0y / QUANT), math.rad(r0z / QUANT))
+        local cf1 = CFrame.fromEulerAnglesXYZ(
+            math.rad(r1x / QUANT), math.rad(r1y / QUANT), math.rad(r1z / QUANT))
+
+        if clip.hasPos[j] then
+            local p0x, p0y, p0z, end0 = string.unpack("<i2i2i2", data, after0)
+            local p1x, p1y, p1z, end1 = string.unpack("<i2i2i2", data, after1)
+            cf0 = CFrame.new(p0x / POS_SCALE, p0y / POS_SCALE, p0z / POS_SCALE) * cf0
+            cf1 = CFrame.new(p1x / POS_SCALE, p1y / POS_SCALE, p1z / POS_SCALE) * cf1
+            cursor0, cursor1 = end0, end1
+        else
+            cursor0, cursor1 = after0, after1
         end
 
-        -- El empaquetador guarda el padre antes que el hijo (pre-orden),
-        -- asi que al llegar aqui el padre ya existe en este keyframe.
-        for i = 1, poseCount do
-            local parentIndex = poses[i].parent
-            local parentPose = parentIndex ~= ROOT and created[parentIndex + 1] or nil
-            created[i].Parent = parentPose or keyframe
-        end
-
-        keyframe.Parent = sequence
-
-        if onProgress then
-            onProgress((frame + 1) / frameCount)
-        end
-        if (frame + 1) % FRAMES_PER_CHUNK == 0 then
-            task.wait()
-        end
+        out[j] = (alpha > 0 and i1 ~= i0) and cf0:Lerp(cf1, alpha) or cf0
     end
-
-    return sequence
 end
 
 --- Descarga (y cachea) un modulo de baile del repo.
+-- Devuelve porque no lo descargo: sin el motivo, la UI solo puede anunciar
+-- "0 bailes listos" y no se sabe si fue la red, el 404 o el modulo.
+-- @return payload | nil, motivo
 function Codec.fetch(relPath)
-    if Codec._sources and Codec._sources[relPath] then
+    if Codec._sources[relPath] then
         return Codec._sources[relPath]
     end
 
     local bases = { UCam.BASE, UCam.FALLBACK_BASE }
-    for _ = 1, 2 do
+    local reason = "sin URL base del Loader"
+    for attempt = 1, 2 do
         for _, base in ipairs(bases) do
             if base then
+                local url = base .. relPath
                 local ok, body = pcall(function()
-                    return game:HttpGet(base .. relPath)
+                    return game:HttpGet(url)
                 end)
-                if ok and type(body) == "string" and #body > 32
-                    and not body:find("404: Not Found", 1, true) then
+                if not ok then
+                    reason = ("HttpGet fallo: %s"):format(tostring(body))
+                elseif type(body) ~= "string" then
+                    reason = "la respuesta no es texto"
+                elseif body:find("404: Not Found", 1, true) then
+                    reason = "404 en " .. url
+                elseif #body <= 32 then
+                    reason = ("respuesta corta (%d bytes)"):format(#body)
+                else
                     local chunk, loadErr = loadstring(body, relPath)
-                    if chunk then
+                    if not chunk then
+                        reason = ("no compila: %s"):format(tostring(loadErr))
+                    else
                         local okRun, payload = pcall(chunk)
                         if okRun and type(payload) == "string" and #payload > 32 then
                             Codec._sources[relPath] = payload
                             return payload
+                        elseif not okRun then
+                            reason = ("el modulo erro: %s"):format(tostring(payload))
+                        else
+                            reason = "el modulo devolvio un payload vacio"
                         end
-                    else
-                        warn(("[UCam] Baile %s no compila: %s"):format(relPath, tostring(loadErr)))
                     end
                 end
             end
         end
+        if attempt < 2 then
+            task.wait(0.2)
+        end
     end
-    return nil
+    return nil, reason
 end
 
---- Devuelve el hash local del baile, construyendolo la primera vez.
--- Puede hacer yield (descarga + construccion por tandas).
--- @return hash | nil, error
-function Codec.hashFor(key, relPath)
-    local cached = Codec._packs[key]
-    if cached and cached.hash then
-        return cached.hash
+--- Devuelve el clip del baile, descargandolo y decodificandolo la primera vez.
+-- Puede hacer yield (descarga). La decodificacion no cede el frame.
+-- @return clip | nil, error
+function Codec.clipFor(key, relPath)
+    local cached = Codec._clips[key]
+    if cached then
+        return cached
     end
 
-    -- Como la construccion cede el frame, la tecla pulsada otra vez mientras
-    -- se empaqueta espera al primer intento en vez de arrancar una segunda
-    -- construccion del mismo baile.
-    if Codec._building[key] then
-        local deadline = os.clock() + 30
-        while Codec._building[key] and os.clock() < deadline do
-            task.wait(0.1)
-        end
-        local done = Codec._packs[key]
-        if done and done.hash then
-            return done.hash
-        end
-        return nil, "el baile se esta empaquetando ainda, vuelvelo a intentar"
+    local payload, fetchErr = Codec.fetch(relPath)
+    if not payload then
+        return nil, ("no se pudo descargar %s (%s)"):format(tostring(relPath), tostring(fetchErr))
     end
-    Codec._building[key] = true
 
-    local ok, result = pcall(function()
-        local payload = Codec.fetch(relPath)
-        if not payload then
-            error(("no se pudo descargar %s"):format(tostring(relPath)), 0)
-        end
-
-        local data = Codec.base64Decode(payload)
-        local sequence, buildErr = Codec.build(data, function(frac)
-            Codec._progress[key] = frac
-        end)
-        if not sequence then
-            error(buildErr, 0)
-        end
-
-        local provider = game:GetService("KeyframeSequenceProvider")
-        local regOk, hash = pcall(function()
-            return provider:RegisterKeyframeSequence(sequence)
-        end)
-        if not regOk or type(hash) ~= "string" or hash == "" then
-            sequence:Destroy()
-            error("RegisterKeyframeSequence fallo: " .. tostring(hash), 0)
-        end
-
-        Codec._packs[key] = { hash = hash, sequence = sequence }
-        return hash
-    end)
-
-    Codec._building[key] = nil
-    Codec._progress[key] = nil
-
-    if not ok then
-        return nil, result
+    local clip, decodeErr = Codec.decode(Codec.base64Decode(payload))
+    if not clip then
+        return nil, decodeErr
     end
-    return result
+    Codec._clips[key] = clip
+    return clip
 end
 
---- Suelta los empaquetados (al descargar UCam).
+--- Suelta los clips (al descargar UCam).
 function Codec.release()
-    for _, entry in pairs(Codec._packs) do
-        if entry.sequence then
-            pcall(function() entry.sequence:Destroy() end)
-        end
-    end
-    Codec._packs = {}
+    Codec._clips = {}
     Codec._sources = {}
-    -- Se sueltan aparte: si habia una construccion en vuelo, su marca quedaria
-    -- y el siguiente intento esperaria 30 s en vez de reconstruir.
-    Codec._building = {}
-    Codec._progress = {}
 end
 
---- Dice si el baile ya esta registrado (no hace falta descargar ni construir).
+--- Dice si el baile ya esta en memoria.
 function Codec.isReady(key)
-    local cached = Codec._packs[key]
-    return cached ~= nil and cached.hash ~= nil
+    return Codec._clips[key] ~= nil
 end
 
---- Cuantos bailes configurados estan ya empaquetados, para la UI.
+--- Cuantos bailes configurados estan ya cargados, para la UI.
 function Codec.prepared()
     local prepared, total = 0, 0
     for key, dance in pairs((UCam.Emotes or {}).Dances or {}) do

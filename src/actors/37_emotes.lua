@@ -1,20 +1,22 @@
 -- ============================================================
--- Universal Camera Pro v13.8 · actors/37_emotes
--- Baile local por personaje: carga la animacion en el Animator del
--- personaje y la reproduce SOLO en tu cliente.
+-- Universal Camera Pro v13.9.1 · actors/37_emotes
+-- Baile por personaje, solo en tu cliente.
 --
--- Por que no usa el sistema de emotes del juego: el catalogo real
--- (ClientAssets.Cosmetics.Emotes.<team>.<char>) son modulos que
--- devuelven nil en cliente, y las animaciones por personaje
--- (scriptstuff.Animate.Emotes) estan vacias (rbxassetid://0).
--- Aqui el id vive en la tabla del cliente, igual que el juego
--- guarda "un id por personaje", pero sin remotes.
+-- Dos rutas, por orden de preferencia:
+--   local: el baile empaquetado (src/emotes/<char>.lua) se decodifica y lo
+--          escribe EmoteDriver en Motor6D.Transform. No necesita asset,
+--          no necesita permiso del dueño del juego y funciona en cualquier
+--          experiencia.
+--   asset: AnimationId + Animator:LoadAnimation, la ruta clasica. Solo
+--          sirve en experiencias autorizadas por el dueño del asset, por
+--          eso es el fallback.
 --
--- No interfiere con el gameplay: el track va en Action4 (por
--- encima de walk/run/idle del juego) y no se toca la camara, el
--- Humanoid ni el servidor.
+-- El juego no se toca: no se usan remotes, ni el Humanoid, ni la camara.
+-- Mientras baila en modo local se apaga el LocalScript "Animate" del
+-- personaje (es el que escribe C0 en idle/caminar) y se reactiva al parar.
 --
--- Dependencias: core/00_config.lua, core/10_utils.lua.
+-- Dependencias: core/00_config.lua, core/10_utils.lua, emotes/00_codec.lua,
+-- emotes/01_driver.lua.
 -- Expone (UCam.*):
 --   Emotes (estado en 00_config),
 --   playEmote, stopEmote, toggleEmote, getEmoteStatus,
@@ -54,20 +56,26 @@ local function characterKey(character)
     return nil
 end
 
-local function priorityOf(name)
-    local ok, item = pcall(function()
-        return Enum.AnimationPriority[name]
-    end)
-    if ok and item then return item end
-    return Enum.AnimationPriority.Action4
+--- Si el rig ya tiene articulaciones que el driver puede escribir.
+local function hasMotors(character)
+    for _, descendant in ipairs(character:GetDescendants()) do
+        if descendant:IsA("Motor6D") then
+            return true
+        end
+    end
+    return false
 end
 
---- Suelta el track y la instancia Animation actuales.
+local function isLocalSource()
+    return E.Source ~= "asset"
+end
+
+--- Suelta el track y la instancia Animation del modo asset.
 -- Destruir la Animation es lo que impide que quede reproduciendose
 -- cuando el personaje cambia de modelo o muere.
 local function release()
     local track, anim = E._track, E._anim
-    E._track, E._anim, E._character = nil, nil, nil
+    E._track, E._anim = nil, nil
     if track then
         pcall(function() track:Stop(0.1) end)
         pcall(function() track:Destroy() end)
@@ -78,10 +86,88 @@ local function release()
     end
 end
 
---- Para el baile actual. Devuelve true si habia algo sonando.
+--- Baila el clip empaquetado en el rig.
+local function playLocal(character, key, packPath)
+    if not UCam.EmoteCodec.isReady(key) and UCam.notify then
+        UCam.notify("Emotes", ("Cargando el baile de %s en tu cliente (solo la primera vez)…"):format(tostring(key)), 4)
+    end
+
+    local clip, err = UCam.EmoteCodec.clipFor(key, packPath)
+    if not clip then
+        return false, ("No se pudo preparar el baile de %s: %s"):format(tostring(key), tostring(err))
+    end
+
+    -- clipFor cede el frame al descargar: el personaje pudo morir o
+    -- cambiarse mientras tanto.
+    if not character.Parent or character ~= (UCam.player and UCam.player.Character) then
+        return false, "El personaje cambió mientras se cargaba el baile."
+    end
+
+    local ok, message, detail = UCam.EmoteDriver.start(character, clip, {
+        Speed = E.Speed or 1,
+        Loop = E.Loop == true,
+        Fade = 0.15,
+        onEnd = function()
+            E._character, E._mode = nil, nil
+        end,
+    })
+    if not ok then
+        return false, message
+    end
+
+    E._character, E._mode, E._match = key, "local", detail
+    return true, ("%s: bailando en tu cliente (%s)"):format(key, tostring(message))
+end
+
+--- Baila el AnimationId del juego por el Animator.
+local function playAsset(character, key, dance)
+    local animator = animatorOf(character)
+    if not animator then
+        return false, "El personaje todavía no tiene Animator."
+    end
+    if not dance.AnimationId or dance.AnimationId == "" then
+        return false, ("No hay animacion cargable para %s."):format(key)
+    end
+
+    local anim = Instance.new("Animation")
+    anim.Name = "UCamDance_" .. key
+    anim.AnimationId = dance.AnimationId
+
+    local ok, track = pcall(function()
+        return animator:LoadAnimation(anim)
+    end)
+    if not ok or not track then
+        anim:Destroy()
+        return false, ("%s no cargó."):format(dance.AnimationId)
+    end
+
+    -- Action4 queda por encima de idle/caminar/saltar del juego.
+    track.Looped = E.Loop == true
+    track.Priority = Enum.AnimationPriority.Action4
+
+    E._track, E._anim, E._character, E._mode = track, anim, key, "asset"
+    E._match = nil
+    if UCam.trackInstance then
+        UCam.trackInstance(anim, "Emotes:animation")
+    end
+    track:Play(0.15)
+
+    -- Un track sin datos no lanza error: carga vacio (Length 0) y el baile
+    -- simplemente no se ve. Se avisa una sola vez.
+    task.delay(1, function()
+        if E._track == track and track.Length == 0 then
+            warn(("[UCam] El baile de %s no reporta duración."):format(key))
+        end
+    end)
+
+    return true, ("%s: bailando (asset del juego)."):format(key)
+end
+
+--- Para el baile actual, sea cual sea el modo. Devuelve true si habia algo.
 function UCam.stopEmote()
-    local wasPlaying = E._track ~= nil
+    local wasPlaying = UCam.EmoteDriver.stop() or E._track ~= nil
     release()
+    E._character, E._mode, E._match = nil, nil, nil
     return wasPlaying
 end
 
@@ -104,87 +190,30 @@ function UCam.playEmote(keyOverride)
         return false, ("No hay baile configurado para %s."):format(tostring(key))
     end
 
-    local animator = animatorOf(character)
-    if not animator then
-        return false, "El personaje todavía no tiene Animator."
-    end
-
     release()
+    UCam.EmoteDriver.stop()
 
-    -- v13.9: primero el baile empaquetado (funciona en cualquier juego,
-    -- sin permiso de assets). Si no hay Pack o falla, se usa AnimationId,
-    -- que solo funciona en experiencias autorizadas por el dueño del asset.
-    local anim, source, packErr
-    local packPath = (E.Source ~= "asset") and dance.Pack or nil
-    if packPath then
-        if not UCam.EmoteCodec.isReady(key) and UCam.notify then
-            UCam.notify("Emotes", ("Empaquetando el baile de %s en tu cliente (solo la primera vez)…"):format(tostring(key)), 4)
+    if isLocalSource() and dance.Pack then
+        local ok, message = playLocal(character, key, dance.Pack)
+        if ok then return true, message end
+        if dance.AnimationId and dance.AnimationId ~= "" then
+            warn(("[UCam] Baile local de %s fallo (%s); se prueba con el asset."):format(key, message))
+            return playAsset(character, key, dance)
         end
-
-        local hash, err = UCam.EmoteCodec.hashFor(key, packPath)
-        if hash then
-            anim = Instance.new("Animation")
-            anim.AnimationId = hash
-            source = "local"
-        else
-            packErr = err
-            warn(("[UCam] Baile empaquetado de %s fallo: %s"):format(tostring(key), tostring(err)))
-        end
+        return false, message
     end
 
-    -- hashFor puede ceder el frame mientras se construye el baile: el
-    -- personaje pudo morir o cambiarse en ese intervalo.
-    if anim and (not character.Parent or animatorOf(character) ~= animator) then
-        return false, "El personaje cambió mientras se empaquetaba el baile."
+    if dance.AnimationId and dance.AnimationId ~= "" then
+        return playAsset(character, key, dance)
     end
 
-    if not anim and dance.AnimationId and dance.AnimationId ~= "" then
-        anim = Instance.new("Animation")
-        anim.AnimationId = dance.AnimationId
-        source = "asset"
-    end
-
-    if not anim then
-        return false, ("No hay baile disponible para %s%s"):format(
-            tostring(key), packErr and (" (" .. tostring(packErr) .. ")") or ""
-        )
-    end
-
-    anim.Name = "UCamDance_" .. key
-
-    local ok, track = pcall(function()
-        return animator:LoadAnimation(anim)
-    end)
-    if not ok or not track then
-        anim:Destroy()
-        return false, ("%s no cargó."):format(anim.AnimationId)
-    end
-
-    track.Looped = E.Loop == true
-    track.Priority = priorityOf(E.Priority)
-
-    E._track, E._anim, E._character = track, anim, key
-    E._source = source
-    if UCam.trackInstance then
-        UCam.trackInstance(anim, "Emotes:animation")
-    end
-
-    track:Play(0.15)
-
-    -- Un track sin datos no lanza error: carga vacio (Length 0) y el baile
-    -- simplemente no se ve. Se avisa una sola vez.
-    task.delay(1, function()
-        if E._track == track and track.Length == 0 then
-            warn(("[UCam] El baile de %s no reporta duración (origen: %s)."):format(key, tostring(source)))
-        end
-    end)
-
-    return true, ("%s: bailando%s."):format(key, source == "local" and " (empaquetado)" or "")
+    return false, ("No hay baile disponible para %s: %s."):format(
+        tostring(key), isLocalSource() and "el baile no trae pack" or "el baile no trae AnimationId")
 end
 
 --- Reproduce si no habia nada, y para si ya estaba sonando.
 function UCam.toggleEmote()
-    if E._track then
+    if UCam.EmoteDriver.isRunning() or E._track then
         UCam.stopEmote()
         return false, "Baile detenido."
     end
@@ -193,37 +222,50 @@ end
 
 --- Estado actual, para la pestaña y para depurar.
 function UCam.getEmoteStatus()
+    local driver = UCam.EmoteDriver.status()
     local track = E._track
     return {
-        playing    = track ~= nil,
-        character  = E._character,
+        playing     = driver.playing or track ~= nil,
+        mode        = E._mode,
+        character   = E._character,
+        source      = E.Source,
+        speed       = E.Speed or 1,
+        loop        = E.Loop == true,
+        matched     = driver.playing and driver.matched or nil,
+        joints      = driver.playing and driver.total or nil,
+        missing     = driver.playing and driver.missing or nil,
+        duration    = driver.duration,
+        fps         = driver.fps,
+        frames      = driver.frames,
+        animateOff  = driver.animateDisabled,
         animationId = E._anim and E._anim.AnimationId or nil,
-        source     = E._source,
-        length     = track and track.Length or 0,
-        priority   = E.Priority,
-        loop       = E.Loop == true,
+        length      = track and track.Length or 0,
     }
 end
 
 --- Baila solo cuando el personaje equipado tiene baile configurado.
--- Espera al Animator porque el modelo se clona y el Animator aparece
--- un momento despues del CharacterAdded.
+-- Se espera al rig (los Motor6D del modelo clonado, o el Animator en el
+-- modo asset) porque aparecen un momento despues del CharacterAdded.
 local function maybeAutoPlay(character)
     if not E.AutoPlay then return end
     local key = characterKey(character)
     if not key or not E.Dances[key] then return end
+    local needsAnimator = not isLocalSource() or not E.Dances[key].Pack
 
     task.spawn(function()
         local deadline = os.clock() + 5
         while character.Parent and os.clock() < deadline do
-            if animatorOf(character) then break end
+            if needsAnimator then
+                if animatorOf(character) then break end
+            elseif hasMotors(character) then
+                break
+            end
             task.wait(0.1)
         end
-        -- Se comprobo otra vez: pudo cambiar de personaje o morir mientras
-        -- se esperaba al Animator.
+        -- Se compruebo otra vez: pudo cambiar de personaje o morir mientras
+        -- se esperaba al rig.
         if character ~= (UCam.player and UCam.player.Character) then return end
         if not E.AutoPlay or characterKey(character) ~= key then return end
-        if not animatorOf(character) then return end
         UCam.playEmote(key)
     end)
 end
@@ -250,13 +292,13 @@ function UCam.attachEmoteCharacter(character)
         -- Caminar o saltar corta el baile (opcional). Se usa Running en vez
         -- de un loop por frame: el juego ya emite estos cambios.
         UCam.trackConnection(humanoid.Running:Connect(function(speed)
-            if E.CancelOnMove and E._track and speed > 1 then
+            if E.CancelOnMove and speed > 1 and (UCam.EmoteDriver.isRunning() or E._track) then
                 UCam.stopEmote()
             end
         end), "Emotes:Running")
 
         UCam.trackConnection(humanoid.Jumping:Connect(function()
-            if E.CancelOnMove and E._track then
+            if E.CancelOnMove and (UCam.EmoteDriver.isRunning() or E._track) then
                 UCam.stopEmote()
             end
         end), "Emotes:Jumping")

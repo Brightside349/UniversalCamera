@@ -1,5 +1,5 @@
 -- ============================================================
--- Universal Camera Pro v13.8 · ui/emotes
+-- Universal Camera Pro v13.9.1 · ui/emotes
 -- Pestaña Emotes: baile local del personaje equipado.
 --
 -- Todo el estado vive en UCam.Emotes (core/00_config) y la logica en
@@ -17,7 +17,7 @@ function UCam.build_emotes(Window)
     Tab:CreateSection("Baile local (solo tú lo ves)")
     Tab:CreateParagraph({
         Title = "Cómo funciona",
-        Content = "Carga el baile del personaje que tengas equipado en tu propio Animator: no se envía nada al servidor y los demás jugadores no lo ven. El baile viaja empaquetado dentro de UCam y se registra en tu cliente, así que funciona en cualquier juego sin depender del permiso de ningún asset. Se corta al morir, al cambiar de personaje y, si lo dejas activo, al moverte o saltar.",
+        Content = "El baile viaja empaquetado dentro de UCam: se descarga, se decodifica y tu propio cliente lo escribe articulación por articulación sobre el rig. No se carga ningún asset ni se pide permiso al dueño del juego, así que funciona en cualquier experiencia. No se envía nada al servidor: los demás jugadores te ven en idle. Se corta al morir, al cambiar de personaje y, si lo dejas activo, al moverte o saltar.",
     })
 
     Tab:CreateToggle({
@@ -68,6 +68,7 @@ function UCam.build_emotes(Window)
         Flag = "UCamEmoteLoop",
         Callback = function(value)
             E.Loop = value
+            UCam.EmoteDriver.setLoop(value)
             if E._track then
                 E._track.Looped = value
             end
@@ -79,22 +80,16 @@ function UCam.build_emotes(Window)
         Flag = "UCamEmoteCancelOnMove",
         Callback = function(value) E.CancelOnMove = value end,
     })
-    Tab:CreateDropdown({
-        Name = "Prioridad de la animación",
-        Options = E.Priorities,
-        CurrentOption = { E.Priority },
-        MultipleOptions = false,
-        Flag = "UCamEmotePriority",
-        Callback = function(options)
-            local value = UCam.resolveDropdownValue(options)
-            if value then
-                E.Priority = value
-                if E._track then
-                    pcall(function()
-                        E._track.Priority = Enum.AnimationPriority[value]
-                    end)
-                end
-            end
+    Tab:CreateSlider({
+        Name = "Velocidad del baile",
+        Range = { 0.25, 2 },
+        Increment = 0.05,
+        Suffix = "x",
+        CurrentValue = E.Speed or 1,
+        Flag = "UCamEmoteSpeed",
+        Callback = function(value)
+            E.Speed = tonumber(value) or 1
+            UCam.EmoteDriver.setSpeed(E.Speed)
         end,
     })
 
@@ -121,39 +116,58 @@ function UCam.build_emotes(Window)
         Callback = function()
             local status = UCam.getEmoteStatus()
             local ready = UCam.EmoteCodec.prepared()
+            local joints = "—"
+            if status.playing then
+                joints = ("%d/%d"):format(status.matched or 0, status.joints or 0)
+                if status.missing and #status.missing > 0 then
+                    joints = joints .. " (sin: " .. table.concat(status.missing, ", ") .. ")"
+                end
+            end
             UCam.notify("Emotes", table.concat({
                 ("Personaje: %s"):format(status.character or "no detectado"),
-                ("Reproduciendo: %s"):format(status.playing and "sí" or "no"),
-                ("Origen: %s"):format(status.source == "local" and "empaquetado (local)" or (status.source or "—")),
-                ("Asset: %s"):format(status.animationId or "—"),
-                ("Duración: %.2f s"):format(status.length or 0),
-                ("Bucle: %s · Prioridad: %s"):format(status.loop and "sí" or "no", status.priority),
-                ("Bailes empaquetados: %d/%d"):format(ready.prepared, ready.total),
-            }, "\n"), 6)
+                ("Reproduciendo: %s · modo %s"):format(status.playing and "sí" or "no", status.mode or "—"),
+                ("Articulaciones: %s"):format(joints),
+                ("Clip: %s s · %s fps · %s cuadros"):format(
+                    tostring(status.duration or "—"), tostring(status.fps or "—"), tostring(status.frames or "—")),
+                ("Velocidad: %sx · Bucle: %s"):format(tostring(status.speed), status.loop and "sí" or "no"),
+                ("Animate del juego: %s"):format(status.animateOff and "pausado durante el baile" or "activo"),
+                ("Bailes en memoria: %d/%d"):format(ready.prepared, ready.total),
+            }, "\n"), 8)
         end,
     })
     Tab:CreateButton({
-        Name = "📦 Preparar todos los bailes",
+        Name = "📥 Cargar todos los bailes",
         Callback = function()
-            -- El empaquetado solo ocurre una vez por sesión: se adelanta para
-            -- que la tecla suene al primer pulsado en vez de esperar la descarga.
+            -- La descarga solo ocurre una vez por sesión: se adelanta para
+            -- que la tecla suene al primer pulsado en vez de esperar la red.
             if E._preparing then
                 UCam.notify("Emotes", "Ya se están preparando los bailes.", 3)
                 return
             end
             E._preparing = true
             task.spawn(function()
-                local done = 0
+                local done, failures = 0, {}
                 for key, dance in pairs(E.Dances) do
-                    if dance.Pack and not UCam.EmoteCodec.isReady(key) then
-                        local hash = UCam.EmoteCodec.hashFor(key, dance.Pack)
-                        if hash then done += 1 end
-                    elseif UCam.EmoteCodec.isReady(key) then
+                    if UCam.EmoteCodec.isReady(key) then
                         done += 1
+                    elseif dance.Pack then
+                        local clip, err = UCam.EmoteCodec.clipFor(key, dance.Pack)
+                        if clip then
+                            done += 1
+                        else
+                            table.insert(failures, ("%s: %s"):format(key, tostring(err)))
+                        end
+                    else
+                        table.insert(failures, ("%s: no trae pack"):format(key))
                     end
                 end
                 E._preparing = false
-                UCam.notify("Emotes", ("Bailes listos en tu cliente: %d."):format(done), 5)
+                if #failures > 0 then
+                    UCam.notify("Emotes", ("Bailes listos: %d. Fallos:\n%s"):format(
+                        done, table.concat(failures, "\n")), 10, { important = true })
+                else
+                    UCam.notify("Emotes", ("Bailes listos en tu cliente: %d."):format(done), 5)
+                end
             end)
         end,
     })
@@ -178,14 +192,18 @@ function UCam.build_emotes(Window)
     })
     Tab:CreateDropdown({
         Name = "Origen del baile",
-        Options = { "Empaquetado (local)", "AssetId (requiere permiso)" },
-        CurrentOption = { E.Source == "asset" and "AssetId (requiere permiso)" or "Empaquetado (local)" },
+        Options = { "Empaquetado (UCam, cualquier juego)", "AssetId (requiere permiso del juego)" },
+        CurrentOption = { E.Source == "asset" and "AssetId (requiere permiso del juego)" or "Empaquetado (UCam, cualquier juego)" },
         MultipleOptions = false,
         Flag = "UCamEmoteSource",
         Callback = function(options)
             local value = UCam.resolveDropdownValue(options)
             if not value then return end
+            local wasPlaying = UCam.stopEmote()
             E.Source = value:find("AssetId", 1, true) and "asset" or "local"
+            if wasPlaying then
+                UCam.playEmote()
+            end
         end,
     })
     Tab:CreateButton({
