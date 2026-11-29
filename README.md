@@ -533,9 +533,10 @@ para filmar tomas de camara.
 - Se mueve como un prop: **Mover con la cámara** (rueda = acercar/alejar),
   **Colocar donde miro** (se pega a la superficie y se orienta con su normal),
   **Apoyar en el suelo**, empuje por ejes, giro yaw/pitch/roll y duplicado.
-- Personalización: 18 fuentes del motor, ancho y alto en studs, color y
-  transparencia del texto, contorno con grosor real (`UIStroke`), color y
-  transparencia del fondo, alineación y **Siempre visible**.
+- Personalización: 18 fuentes del motor, **tamaño de letra en studs**, color y
+  transparencia del texto, **relieve 3D** (grosor y color), contorno con grosor
+  real (`UIStroke`), color y transparencia del fondo, alineación y
+  **Siempre visible**.
 - El estilo se aplica a la marca seleccionada y pasa a ser el valor por
   defecto de las nuevas; **🎨 Aplicar este estilo a todas** lo replica.
 - Estilo y marcas colocadas se guardan por juego (`_watermarks` en la config)
@@ -545,7 +546,20 @@ para filmar tomas de camara.
 
 - El Loader apunta al tag `v14.3.0`.
 
-> Version estable: `v14.3.0`.
+### v14.3.1
+
+- **El texto ya no sale diminuto**: el cartel se mide con
+  `TextService:GetTextSize` y se dimensiona a lo que ocupa la frase, así que el
+  nuevo slider **Tamaño del texto** es el alto real de la letra en studs
+  (1–40; antes el texto se encogía para caber en un ancho fijo de 18 studs).
+- **Relieve 3D**: el texto se dibuja con capas detrás de sí mismo (grosor en
+  studs y color propio) para que tenga volumen y no parezca una calcomanía
+  plana. `0` lo deja plano.
+- Los sliders de ancho y alto desaparecen (el tamaño se deduce del texto) y el
+  estilo del relieve se guarda con cada marca.
+- El Loader apunta al tag `v14.3.1`.
+
+> Version estable: `v14.3.1`.
 >
 > Novedades v11: pestaña 🪑 Props (spawn por ID, mover con cámara, rotar,
 > escalar, snap al suelo, colisión y persistencia), eliminación de opciones
@@ -555,7 +569,7 @@ para filmar tomas de camara.
 
 Pega el contenido de `Loader.lua` en el entorno de ejecucion. El Loader
 descarga las partes de `src/` desde GitHub raw y usa jsDelivr como fallback.
-La version publicada apunta al tag `v14.3.0`.
+La version publicada apunta al tag `v14.3.1`.
 
 Para probar una rama de desarrollo, cambia temporalmente:
 
@@ -566,7 +580,7 @@ local VERSION = "main"
 Para una ejecucion reproducible, conserva un tag:
 
 ```lua
-local VERSION = "v14.3.0"
+local VERSION = "v14.3.1"
 ```
 
 ## Interfaz (v13)

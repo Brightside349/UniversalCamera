@@ -27,9 +27,12 @@ local UCam = _G.UCam
 local W = UCam.Watermark
 
 local DEFAULT_FONT = "GothamBlack"
-local DEFAULT_WIDTH = 18
-local DEFAULT_HEIGHT = 6
+local DEFAULT_TEXT_SIZE = 3   -- alto de la letra, en studs
+local DEFAULT_DEPTH = 0.5     -- grosor del relieve 3D, en studs
 local MAX_TEXT = 120
+local RELIEF_LAYERS = 8
+
+local TextService = game:GetService("TextService")
 
 -- ============================================================
 -- HELPERS INTERNOS
@@ -76,6 +79,29 @@ local function asNumber(value, fallback, min, max)
     return number
 end
 
+-- Mide el texto a un tamaño de referencia y lo pasa a studs: el cartel
+-- mide exactamente lo que ocupa la frase, así que "size" es el alto real
+-- de la letra y no se encoge para caber en un ancho fijo.
+local function measureText(item)
+    local font = fontOf(item.font)
+    local size = asNumber(item.textSize, DEFAULT_TEXT_SIZE, 0.5, 40)
+    local ok, bounds = pcall(function()
+        return TextService:GetTextSize(item.text, 100, font, Vector2.new(10000, 10000))
+    end)
+    local pxW, pxH = 600, 100
+    if ok and bounds then
+        pxW = math.max(tonumber(bounds.X) or pxW, 1)
+        pxH = math.max(tonumber(bounds.Y) or pxH, 1)
+    end
+    local scale = size / 100
+    -- 4% de aire: el contorno nunca se recorta contra el borde.
+    return math.max(pxW * scale * 1.04, 1), math.max(pxH * scale * 1.08, 0.5)
+end
+
+local function autoSize(item)
+    item.width, item.height = measureText(item)
+end
+
 local function notifySaved()
     if UCam.scheduleSave then UCam.scheduleSave() end
 end
@@ -119,6 +145,29 @@ end
 -- ESTILO (etiqueta + contorno + fondo)
 -- ============================================================
 
+-- Relieve 3D: Roblox no tiene texto con extrusión real, así que el grosor
+-- se simula con copias del texto desplazadas detrás (una por capa), de
+-- color plano y sin contorno. "depth" es el grosor total en studs.
+local function applyRelief(item)
+    local layers = item.relief
+    if not layers or #layers == 0 then return end
+    local thickness = asNumber(item.depth, DEFAULT_DEPTH, 0, 3)
+    local show = thickness > 0.01
+    local color = asColor(item.depthColor, Color3.fromRGB(15, 15, 15))
+    local width = math.max(tonumber(item.width) or 1, 0.5)
+    local height = math.max(tonumber(item.height) or 1, 0.5)
+    local step = show and (thickness / #layers) or 0
+    for i, layer in ipairs(layers) do
+        layer.Visible = show
+        layer.Text = item.text
+        layer.Font = fontOf(item.font)
+        layer.TextColor3 = color
+        layer.TextTransparency = asNumber(item.textTransparency, 0, 0, 1)
+        layer.TextXAlignment = alignOf(item.align)
+        layer.Position = UDim2.fromScale(step / width * i, step / height * i)
+    end
+end
+
 local function applyLabel(item)
     local label = item.label
     if not (label and label.Parent) then return end
@@ -159,12 +208,14 @@ local function applyLabel(item)
     stroke.Transparency = item.stroke
         and asNumber(item.strokeTransparency, 0.15, 0, 1)
         or 1
+
+    applyRelief(item)
 end
 
 local function destroyGui(item)
     if item.gui then
         pcall(function() item.gui:Destroy() end)
-        item.gui, item.label, item.strokeObject = nil, nil, nil
+        item.gui, item.label, item.strokeObject, item.relief = nil, nil, nil, nil
     end
 end
 
@@ -206,6 +257,27 @@ local function buildGui(item)
         gui.Parent = item.part
     end
 
+    gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+    label.ZIndex = 10
+
+    -- Capas del relieve: van detrás del texto principal (ZIndex menor).
+    local relief = {}
+    for i = 1, RELIEF_LAYERS do
+        local layer = Instance.new("TextLabel")
+        layer.Name = "UCam_MarcaRelieve" .. i
+        layer.Size = UDim2.fromScale(1, 1)
+        layer.BackgroundTransparency = 1
+        layer.BorderSizePixel = 0
+        layer.TextScaled = true
+        layer.TextWrapped = false
+        layer.RichText = false
+        layer.TextStrokeTransparency = 1
+        layer.ZIndex = i
+        layer.Parent = gui
+        relief[i] = layer
+    end
+    item.relief = relief
+
     item.gui = gui
     applyLabel(item)
 end
@@ -213,6 +285,8 @@ end
 -- Aplica tamaño de placa y, si cambió el modo, reconstruye la GUI.
 local function refreshItem(item)
     if not (item and item.part and item.part.Parent) then return end
+
+    autoSize(item)
 
     pcall(function()
         item.part.Size = Vector3.new(item.width, item.height, 0.15)
@@ -303,8 +377,9 @@ function UCam.spawnWatermark(text, options)
         cf                 = cf,
         mode               = mode,
         font               = tostring(pick(options.font, W.Font) or DEFAULT_FONT),
-        width              = asNumber(pick(options.width, W.Width), DEFAULT_WIDTH, 1, 400),
-        height             = asNumber(pick(options.height, W.Height), DEFAULT_HEIGHT, 0.5, 400),
+        textSize           = asNumber(pick(options.textSize, W.TextSize), DEFAULT_TEXT_SIZE, 0.5, 40),
+        depth              = asNumber(pick(options.depth, W.Depth), DEFAULT_DEPTH, 0, 3),
+        depthColor         = asColor(pick(options.depthColor, W.DepthColor), Color3.fromRGB(15, 15, 15)),
         color              = asColor(pick(options.color, W.TextColor), Color3.fromRGB(255, 255, 255)),
         textTransparency   = asNumber(pick(options.textTransparency, W.TextTransparency), 0, 0, 1),
         stroke             = pick(options.stroke, W.Stroke) ~= false,
@@ -317,6 +392,8 @@ function UCam.spawnWatermark(text, options)
         align              = tostring(pick(options.align, W.Align) or "Centro"),
         alwaysOnTop        = pick(options.alwaysOnTop, W.AlwaysOnTop) ~= false,
     }
+
+    autoSize(item)
 
     local part = Instance.new("Part")
     part.Name = "UCam_Marca"
@@ -359,8 +436,9 @@ function UCam.spawnWatermarksFromData(dataList)
                 cf                     = data.cf,
                 mode                   = data.mode,
                 font                   = data.font,
-                width                  = data.width,
-                height                 = data.height,
+                textSize               = data.textSize,
+                depth                  = data.depth,
+                depthColor             = data.depthColor,
                 color                  = data.color,
                 textTransparency       = data.textTransparency,
                 stroke                 = data.stroke,
@@ -453,7 +531,7 @@ function UCam.copyWatermarkStyleToAll()
     local source = W.Items[W.Selected]
     if not source then return false end
     local keys = {
-        "mode", "font", "width", "height", "color", "textTransparency",
+        "mode", "font", "textSize", "depth", "depthColor", "color", "textTransparency",
         "stroke", "strokeThickness", "strokeColor", "strokeTransparency",
         "background", "backgroundColor", "backgroundTransparency",
         "align", "alwaysOnTop",
@@ -588,8 +666,9 @@ function UCam.duplicateWatermark(index)
         cf                     = item.part.CFrame + Vector3.new(4, 0, 0),
         mode                   = item.mode,
         font                   = item.font,
-        width                  = item.width,
-        height                 = item.height,
+        textSize               = item.textSize,
+        depth                  = item.depth,
+        depthColor             = item.depthColor,
         color                  = item.color,
         textTransparency       = item.textTransparency,
         stroke                 = item.stroke,

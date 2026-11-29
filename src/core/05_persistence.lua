@@ -146,7 +146,8 @@ local SCHEMA = {
     -- v14.3: estilo de la marca de agua (las marcas colocadas se guardan
     -- aparte, en _watermarks, porque llevan CFrame y Color3).
     Watermark = {
-        Mode = nil, Text = nil, Font = nil, Width = nil, Height = nil,
+        Mode = nil, Text = nil, Font = nil,
+        TextSize = nil, Depth = nil, DepthColor = colorSchema,
         TextColor = colorSchema, TextTransparency = nil,
         Stroke = nil, StrokeThickness = nil, StrokeColor = colorSchema,
         StrokeTransparency = nil,
@@ -527,8 +528,9 @@ local function serializeWatermarks(items)
                 cf                     = serCFrame(item.cf),
                 mode                   = tostring(item.mode or "Cartel"),
                 font                   = tostring(item.font or "GothamBlack"),
-                width                  = tonumber(item.width) or 18,
-                height                 = tonumber(item.height) or 6,
+                textSize               = tonumber(item.textSize) or 3,
+                depth                  = tonumber(item.depth) or 0.5,
+                depthColor             = serColor3Safe(item.depthColor),
                 color                  = serColor3Safe(item.color),
                 textTransparency       = tonumber(item.textTransparency) or 0,
                 stroke                 = item.stroke == true,
@@ -559,8 +561,9 @@ local function deserializeWatermarks(saved)
                     cf                     = cf,
                     mode                   = p.mode,
                     font                   = p.font,
-                    width                  = tonumber(p.width),
-                    height                 = tonumber(p.height),
+                    textSize               = tonumber(p.textSize),
+                    depth                  = tonumber(p.depth),
+                    depthColor             = desColor3Safe(p.depthColor),
                     color                  = desColor3Safe(p.color),
                     textTransparency       = tonumber(p.textTransparency),
                     stroke                 = p.stroke == true,

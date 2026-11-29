@@ -34,7 +34,7 @@ function UCam.build_marca(Window)
     Tab:CreateSection("Marca de agua en texto")
     Tab:CreateParagraph({
         Title = "Tu firma dentro del mapa",
-        Content = "Escribe el texto (ej: @brightside_ins) y colócalo frente a la cámara o donde miras. Se crea en tu cliente: solo tú la ves y nunca se envía al servidor.",
+        Content = "Escribe el texto (ej: @brightside_ins) y colócalo frente a la cámara o donde miras. Debajo, en Personalización, cambias color, tamaño de letra y grosor 3D. Se crea en tu cliente: solo tú la ves y nunca se envía al servidor.",
     })
     local textInput = W.Text
     Tab:CreateInput({
@@ -220,14 +220,19 @@ function UCam.build_marca(Window)
         end,
     })
     Tab:CreateSlider({
-        Name = "Ancho del texto", Range = { 2, 120 }, Increment = 1, Suffix = "st",
-        CurrentValue = W.Width,
-        Callback = function(v) style({ width = v }) end,
+        Name = "Tamaño del texto (alto de letra)", Range = { 0.5, 40 }, Increment = 0.5, Suffix = "st",
+        CurrentValue = W.TextSize,
+        Callback = function(v) style({ textSize = v }) end,
     })
     Tab:CreateSlider({
-        Name = "Alto del texto", Range = { 1, 60 }, Increment = 1, Suffix = "st",
-        CurrentValue = W.Height,
-        Callback = function(v) style({ height = v }) end,
+        Name = "Grosor 3D (relieve)", Range = { 0, 3 }, Increment = 0.1, Suffix = "st",
+        CurrentValue = W.Depth,
+        Callback = function(v) style({ depth = v }) end,
+    })
+    Tab:CreateColorPicker({
+        Name = "Color del relieve (3D)",
+        Color = W.DepthColor,
+        Callback = function(color) style({ depthColor = color }) end,
     })
     Tab:CreateDropdown({
         Name = "Alineación",

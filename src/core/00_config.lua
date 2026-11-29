@@ -1020,8 +1020,9 @@ UCam.Watermark = {
     },
     TextColor        = Color3.fromRGB(255, 255, 255),
     TextTransparency = 0,
-    Width            = 18,      -- studs del cartel
-    Height           = 6,
+    TextSize         = 3,       -- alto real de la letra, en studs
+    Depth            = 0.5,     -- grosor del relieve 3D, en studs (0 = plano)
+    DepthColor       = Color3.fromRGB(15, 15, 15),
     Stroke           = true,    -- contorno con grosor real (UIStroke)
     StrokeThickness  = 2,
     StrokeColor      = Color3.fromRGB(0, 0, 0),
