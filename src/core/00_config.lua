@@ -997,6 +997,50 @@ UCam.Props = {
 }
 
 -- ============================================================
+-- v14.3: MARCA DE AGUA EN TEXTO — firma (@brightside_ins) dentro
+-- del mapa, solo para ti. Se coloca y se mueve como un prop.
+--   "Cartel"  BillboardGui: siempre mira a la camara.
+--   "Plano"   SurfaceGui: queda pintada en la pared o el suelo.
+-- MaxMarks/Items son de sesion; el estilo y Text si se guardan.
+-- ============================================================
+UCam.Watermark = {
+    Items            = {},      -- marcas colocadas (no se persisten aqui)
+    Selected         = 0,       -- indice de la marca activa
+    MaxMarks         = 20,      -- tope de marcas por sesion
+    Mode             = "Cartel",
+    Modes            = { "Cartel", "Plano" },
+    Text             = "@brightside_ins",
+    Font             = "GothamBlack",
+    -- Solo fuentes que existen en Enum.Font; un nombre invalido cae a GothamBold.
+    Fonts            = {
+        "GothamBlack", "GothamBold", "GothamMedium", "Gotham",
+        "SourceSansBold", "SourceSansSemibold", "SourceSans",
+        "ArialBold", "Arial", "Code", "SciFi", "Arcade",
+        "Fantasy", "Antique", "Cartoon", "Highway", "Roboto", "Ubuntu",
+    },
+    TextColor        = Color3.fromRGB(255, 255, 255),
+    TextTransparency = 0,
+    Width            = 18,      -- studs del cartel
+    Height           = 6,
+    Stroke           = true,    -- contorno con grosor real (UIStroke)
+    StrokeThickness  = 2,
+    StrokeColor      = Color3.fromRGB(0, 0, 0),
+    StrokeTransparency = 0.15,
+    Background       = false,
+    BackgroundColor  = Color3.fromRGB(0, 0, 0),
+    BackgroundTransparency = 0.45,
+    Align            = "Centro",
+    Aligns           = { "Izquierda", "Centro", "Derecha" },
+    AlwaysOnTop      = true,    -- se ve por encima de la geometria
+    MoveMode         = false,
+    MoveDistance     = 14,
+    SnapToGround     = true,
+    DragOffset       = 0,
+    _attachedIndex   = 0,
+    _box             = nil,
+}
+
+-- ============================================================
 -- v14: ANIMADOR DE PROPS — reproduce las animaciones que trae el
 -- modelo importado (instancias Animation dentro del asset) en vez
 -- de una timeline de keyframes. Cada prop puede tener su propia

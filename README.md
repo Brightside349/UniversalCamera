@@ -522,7 +522,30 @@ para filmar tomas de camara.
   velocidad y stop funcionan igual, y al parar cada junta vuelve a su
   Transform original.
 
-> Version estable: `v14.2.0`.
+### v14.3
+
+- **Nueva pestaña 💧 Marca** (`props/48_watermark.lua`, `ui/tabs/marca.lua`):
+  escribe un texto (por ejemplo `@brightside_ins`) y colócalo dentro del mapa
+  como una marca de agua 3D. Igual que los props, **solo la ves tú**: se crea
+  en tu cliente y no se envía nada al servidor.
+- Dos modos: **Cartel** (`BillboardGui`, siempre mira a la cámara) y **Plano**
+  (`SurfaceGui`, queda pintada sobre la pared o el suelo y gira con el mundo).
+- Se mueve como un prop: **Mover con la cámara** (rueda = acercar/alejar),
+  **Colocar donde miro** (se pega a la superficie y se orienta con su normal),
+  **Apoyar en el suelo**, empuje por ejes, giro yaw/pitch/roll y duplicado.
+- Personalización: 18 fuentes del motor, ancho y alto en studs, color y
+  transparencia del texto, contorno con grosor real (`UIStroke`), color y
+  transparencia del fondo, alineación y **Siempre visible**.
+- El estilo se aplica a la marca seleccionada y pasa a ser el valor por
+  defecto de las nuevas; **🎨 Aplicar este estilo a todas** lo replica.
+- Estilo y marcas colocadas se guardan por juego (`_watermarks` en la config)
+  y reaparecen solas al cargar.
+- Valores por defecto pensados para los mapas del juego (escenas oscuras):
+  blanco con contorno negro y siempre por encima de la geometría.
+
+- El Loader apunta al tag `v14.3.0`.
+
+> Version estable: `v14.3.0`.
 >
 > Novedades v11: pestaña 🪑 Props (spawn por ID, mover con cámara, rotar,
 > escalar, snap al suelo, colisión y persistencia), eliminación de opciones
@@ -532,7 +555,7 @@ para filmar tomas de camara.
 
 Pega el contenido de `Loader.lua` en el entorno de ejecucion. El Loader
 descarga las partes de `src/` desde GitHub raw y usa jsDelivr como fallback.
-La version publicada apunta al tag `v14.2.0`.
+La version publicada apunta al tag `v14.3.0`.
 
 Para probar una rama de desarrollo, cambia temporalmente:
 
@@ -543,7 +566,7 @@ local VERSION = "main"
 Para una ejecucion reproducible, conserva un tag:
 
 ```lua
-local VERSION = "v14.2.0"
+local VERSION = "v14.3.0"
 ```
 
 ## Interfaz (v13)
@@ -606,6 +629,23 @@ local VERSION = "v14.2.0"
 6. Si respawneas, el modelo se vuelve a colocar y tu personaje nuevo se oculta
    solo. Mientras lo llevas puesto no uses *Mover con la cámara* sobre ese mismo
    prop: las dos cosas pelean por su posición.
+
+## Marca de agua (v14.3)
+
+1. Abre **💧 Marca** (Creación), escribe el texto (por ejemplo
+   `@brightside_ins`) y pulsa **✨ Colocar frente a la cámara** o
+   **🎯 Colocar donde miro**.
+2. **Cartel** siempre mira a la cámara; **Plano** queda pegada a la superficie
+   donde miras (pared, valla, suelo).
+3. Muévela como un prop: **Mover con la cámara** (rueda = acercar/alejar),
+   **Colocar donde miro**, **Apoyar en el suelo**, empuje por ejes y giro.
+4. Personaliza fuente, ancho/alto, color, transparencia, contorno, fondo,
+   alineación y si se ve por encima de la geometría.
+5. **⧉ Duplicar** para firmar varias zonas y **🧹 Eliminar TODAS** para
+   limpiar (también borra lo guardado).
+
+La marca vive en tu cliente: los demás jugadores no la ven y nada se envía al
+servidor. Se guarda por juego y reaparece la próxima sesión.
 
 ## Clones locales (v12.7)
 
@@ -688,7 +728,8 @@ Universal Camera/
     ├── props/
     │   ├── 45_props.lua         # props locales por ID de asset (v11)
     │   ├── 46_propsanim.lua     # animaciones del modelo con Animator (v14)
-    │   └── 47_modelswap.lua     # vístete con un prop, solo en tu cliente (v14)
+    │   ├── 47_modelswap.lua     # vístete con un prop, solo en tu cliente (v14)
+    │   └── 48_watermark.lua     # marca de agua en texto (v14.3)
     ├── demo/
     │   ├── 92_recorder.lua      # grabacion de actores y props (v13.7)
     │   ├── 94_player.lua        # fantasmas y reproduccion (v13.7)

@@ -1,10 +1,10 @@
 -- ============================================================
--- Universal Camera PRO v14.2.0 · Loader
+-- Universal Camera PRO v14.3.0 · Loader
 -- El unico script que se pega en el juego.
 -- Descarga las partes desde GitHub raw y las ejecuta en orden.
 -- ============================================================
 
-local VERSION = "v14.2.0"
+local VERSION = "v14.3.0"
 local TAG = VERSION
 local REF = TAG
 
@@ -85,6 +85,7 @@ local ORDER = {
     "props/45_props.lua",
     "props/46_propsanim.lua",
     "props/47_modelswap.lua",
+    "props/48_watermark.lua",
     "camera/50_spectate.lua",
     "camera/60_director.lua",
     "camera/70_camcore.lua",
@@ -110,6 +111,7 @@ local ORDER = {
     "ui/tabs/estudio.lua",
     "ui/tabs/gimbal.lua",
     "ui/tabs/props.lua",
+    "ui/tabs/marca.lua",
     "ui/tabs/propsanim.lua",
     "ui/tabs/replay.lua",
     "ui/tabs/clones.lua",

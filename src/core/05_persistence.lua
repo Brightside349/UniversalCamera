@@ -40,6 +40,24 @@ end
 -- DESERIALIZADORES (JSON-safe -> tabla)
 -- ============================================================
 local function desColor3(t)   return Color3.new(t.r, t.g, t.b) end
+
+-- v14.3: el mismo schema se usa al guardar y al cargar. DesColor3 solo
+-- entiende tablas, así que un Color3 se perdía al guardar; este helper
+-- acepta las dos formas.
+local function colorSchema(value)
+    if typeof(value) == "Color3" then return serColor3(value) end
+    if type(value) == "table" then
+        local ok, color = pcall(desColor3, value)
+        if ok then return color end
+    end
+    return nil
+end
+
+local function desColor3Safe(value)
+    if type(value) ~= "table" then return nil end
+    local ok, color = pcall(desColor3, value)
+    return ok and color or nil
+end
 local function desVector3(t)  return Vector3.new(t.x, t.y, t.z) end
 local function desCFrame(t)
     return CFrame.new(t.x, t.y, t.z, t.r00, t.r01, t.r02, t.r10, t.r11, t.r12, t.r20, t.r21, t.r22)
@@ -124,6 +142,17 @@ local SCHEMA = {
     Emotes = {
         Enabled = nil, AutoPlay = nil, CancelOnMove = nil,
         Loop = nil, Key = nil, Speed = nil, Source = nil,
+    },
+    -- v14.3: estilo de la marca de agua (las marcas colocadas se guardan
+    -- aparte, en _watermarks, porque llevan CFrame y Color3).
+    Watermark = {
+        Mode = nil, Text = nil, Font = nil, Width = nil, Height = nil,
+        TextColor = colorSchema, TextTransparency = nil,
+        Stroke = nil, StrokeThickness = nil, StrokeColor = colorSchema,
+        StrokeTransparency = nil,
+        Background = nil, BackgroundColor = colorSchema, BackgroundTransparency = nil,
+        Align = nil, AlwaysOnTop = nil,
+        MoveDistance = nil, SnapToGround = nil,
     },
     Capture = { Countdown = nil, HideGuides = nil },
     LookAtLock = { HeightOffset = nil, Smoothing = nil },
@@ -481,6 +510,76 @@ local function serializeProps(items)
     return out
 end
 
+local function serColor3Safe(color)
+    if typeof(color) == "Color3" then return serColor3(color) end
+    return nil
+end
+
+-- v14.3: marcas de agua en texto.
+-- Cada marca: texto, CFrame, modo (Cartel/Plano) y estilo completo.
+local function serializeWatermarks(items)
+    if type(items) ~= "table" or #items == 0 then return nil end
+    local out = {}
+    for _, item in ipairs(items) do
+        if type(item) == "table" and typeof(item.cf) == "CFrame" then
+            out[#out + 1] = {
+                text                   = tostring(item.text or ""):sub(1, 120),
+                cf                     = serCFrame(item.cf),
+                mode                   = tostring(item.mode or "Cartel"),
+                font                   = tostring(item.font or "GothamBlack"),
+                width                  = tonumber(item.width) or 18,
+                height                 = tonumber(item.height) or 6,
+                color                  = serColor3Safe(item.color),
+                textTransparency       = tonumber(item.textTransparency) or 0,
+                stroke                 = item.stroke == true,
+                strokeThickness        = tonumber(item.strokeThickness) or 2,
+                strokeColor            = serColor3Safe(item.strokeColor),
+                strokeTransparency     = tonumber(item.strokeTransparency) or 0.15,
+                background             = item.background == true,
+                backgroundColor        = serColor3Safe(item.backgroundColor),
+                backgroundTransparency = tonumber(item.backgroundTransparency) or 0.45,
+                align                  = tostring(item.align or "Centro"),
+                alwaysOnTop            = item.alwaysOnTop ~= false,
+            }
+        end
+    end
+    if #out == 0 then return nil end
+    return out
+end
+
+local function deserializeWatermarks(saved)
+    if type(saved) ~= "table" then return nil end
+    local out = {}
+    for _, p in ipairs(saved) do
+        if type(p) == "table" and type(p.cf) == "table" then
+            local ok, cf = pcall(desCFrame, p.cf)
+            if ok then
+                out[#out + 1] = {
+                    text                   = tostring(p.text or ""),
+                    cf                     = cf,
+                    mode                   = p.mode,
+                    font                   = p.font,
+                    width                  = tonumber(p.width),
+                    height                 = tonumber(p.height),
+                    color                  = desColor3Safe(p.color),
+                    textTransparency       = tonumber(p.textTransparency),
+                    stroke                 = p.stroke == true,
+                    strokeThickness        = tonumber(p.strokeThickness),
+                    strokeColor            = desColor3Safe(p.strokeColor),
+                    strokeTransparency     = tonumber(p.strokeTransparency),
+                    background             = p.background == true,
+                    backgroundColor        = desColor3Safe(p.backgroundColor),
+                    backgroundTransparency = tonumber(p.backgroundTransparency),
+                    align                  = p.align,
+                    alwaysOnTop            = p.alwaysOnTop ~= false,
+                }
+            end
+        end
+    end
+    if #out == 0 then return nil end
+    return out
+end
+
 local function deserializeProps(saved)
     if type(saved) ~= "table" then return nil end
     local out = {}
@@ -518,6 +617,8 @@ local function buildConfigTable()
     cfg._cameraPositions = serializeCameraPositions(UCam.CamCore and UCam.CamCore.SavedPositions)
     -- v8.1 FIX (crítico #2): presets de BodyColor (Color3/EnumItem)
     cfg._bodyColorPresets = serializeBodyColorPresets(UCam.BodyColor and UCam.BodyColor.Presets)
+    -- v14.3: marcas de agua (texto, CFrame y estilo)
+    cfg._watermarks = serializeWatermarks(UCam.Watermark and UCam.Watermark.Items)
     -- v8.1 FIX (riesgo #S.Keybinds): keybinds nunca deben contener EnumItem
     if UCam.Keybinds then
         local kb = {}
@@ -667,6 +768,16 @@ function UCam.loadConfig()
             end)
         end
     end
+    -- v14.3: re-spawnear las marcas de agua guardadas de este place
+    if cfg._watermarks then
+        local restored = deserializeWatermarks(cfg._watermarks)
+        if restored and UCam.spawnWatermarksFromData then
+            task.spawn(function()
+                task.wait(2)
+                UCam.spawnWatermarksFromData(restored)
+            end)
+        end
+    end
     -- v8.1 FIX: restaurar favoritos desde nombres resueltos a instancias Player
     if cfg.SpectateNames and type(cfg.SpectateNames) == "table" and UCam.Spectate then
         local favs = {}
@@ -758,6 +869,16 @@ function UCam.importConfig(base64)
             task.spawn(function()
                 task.wait(2)
                 UCam.spawnPropsFromData(restored)
+            end)
+        end
+    end
+    -- v14.3: marcas de agua de una config importada
+    if cfg._watermarks and UCam.Watermark and #UCam.Watermark.Items == 0 then
+        local restored = deserializeWatermarks(cfg._watermarks)
+        if restored and UCam.spawnWatermarksFromData then
+            task.spawn(function()
+                task.wait(2)
+                UCam.spawnWatermarksFromData(restored)
             end)
         end
     end

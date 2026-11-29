@@ -591,7 +591,7 @@ local SECTION_INFO = {
     },
     ["Creación"] = {
         Icon = "lucide:wand-sparkles",
-        Tabs = { Props = true, Animador = true, Replay = true, ["Diversión"] = true },
+        Tabs = { Props = true, Marca = true, Animador = true, Replay = true, ["Diversión"] = true },
     },
     ["Sistema"] = {
         Icon = "lucide:settings-2",

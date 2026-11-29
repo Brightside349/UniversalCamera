@@ -27,6 +27,7 @@ UCam._uiBuilders = {
     "emotes",
     "modelo",
     "props",
+    "marca",
     "propsanim",
     "replay",
     "fun",
