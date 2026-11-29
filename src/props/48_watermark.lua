@@ -20,17 +20,20 @@
 --   updateSelectedWatermark, setWatermarkText,
 --   attachWatermarkToCamera, placeWatermarkWhereLooking,
 --   snapWatermarkToGround, nudgeWatermark, rotateWatermark,
---   duplicateWatermark, deleteWatermark, clearWatermarks,
+--   scaleWatermark, duplicateWatermark, deleteWatermark, clearWatermarks,
 --   copyWatermarkStyleToAll
 -- ============================================================
 local UCam = _G.UCam
 local W = UCam.Watermark
 
 local DEFAULT_FONT = "GothamBlack"
-local DEFAULT_TEXT_SIZE = 3   -- alto de la letra, en studs
+local DEFAULT_TEXT_SIZE = 5   -- alto de la letra, en studs
 local DEFAULT_DEPTH = 0.5     -- grosor del relieve 3D, en studs
 local MAX_TEXT = 120
 local RELIEF_LAYERS = 8
+-- Resolución del SurfaceGui del modo Plano: 64 px/stud se veía borroso al
+-- acercarse. 128 es lo máximo que conviene pedir sin texturas gigantes.
+local PLANO_PIXELS_PER_STUD = 128
 
 local TextService = game:GetService("TextService")
 
@@ -157,6 +160,11 @@ local function applyRelief(item)
     local width = math.max(tonumber(item.width) or 1, 0.5)
     local height = math.max(tonumber(item.height) or 1, 0.5)
     local step = show and (thickness / #layers) or 0
+    -- En Plano la letra se fija en píxeles del lienzo (nítida y sin que el
+    -- autoajuste la encoja); en Cartel la escala el propio billboard.
+    local surface = item.gui and item.gui:IsA("SurfaceGui")
+    local pixels = math.max(1, math.floor(asNumber(item.textSize, DEFAULT_TEXT_SIZE, 1, 40)
+        * PLANO_PIXELS_PER_STUD + 0.5))
     for i, layer in ipairs(layers) do
         layer.Visible = show
         layer.Text = item.text
@@ -164,6 +172,8 @@ local function applyRelief(item)
         layer.TextColor3 = color
         layer.TextTransparency = asNumber(item.textTransparency, 0, 0, 1)
         layer.TextXAlignment = alignOf(item.align)
+        layer.TextScaled = not surface
+        layer.TextSize = pixels
         layer.Position = UDim2.fromScale(step / width * i, step / height * i)
     end
 end
@@ -178,7 +188,14 @@ local function applyLabel(item)
     label.TextTransparency = asNumber(item.textTransparency, 0, 0, 1)
     label.TextXAlignment = alignOf(item.align)
     label.TextYAlignment = Enum.TextYAlignment.Center
-    label.TextScaled = true
+
+    -- Plano: píxeles del lienzo = studs x PixelsPerStud, así que fijar
+    -- TextSize da exactamente "textSize" studs de letra y texto nítido.
+    -- Cartel: el billboard se mide en studs y TextScaled hace el resto.
+    local surface = label.Parent and label.Parent:IsA("SurfaceGui")
+    label.TextScaled = not surface
+    label.TextSize = math.max(1, math.floor(
+        asNumber(item.textSize, DEFAULT_TEXT_SIZE, 1, 40) * PLANO_PIXELS_PER_STUD + 0.5))
     label.TextWrapped = false
     label.RichText = false
 
@@ -239,7 +256,7 @@ local function buildGui(item)
         gui.Name = "UCam_MarcaGui"
         gui.Face = Enum.NormalId.Front
         gui.SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud
-        gui.PixelsPerStud = 64
+        gui.PixelsPerStud = PLANO_PIXELS_PER_STUD
         pcall(function() gui.LightInfluence = 0 end)
         pcall(function() gui.AlwaysOnTop = item.alwaysOnTop == true end)
         label.Parent = gui
@@ -377,7 +394,7 @@ function UCam.spawnWatermark(text, options)
         cf                 = cf,
         mode               = mode,
         font               = tostring(pick(options.font, W.Font) or DEFAULT_FONT),
-        textSize           = asNumber(pick(options.textSize, W.TextSize), DEFAULT_TEXT_SIZE, 0.5, 40),
+        textSize           = asNumber(pick(options.textSize, W.TextSize), DEFAULT_TEXT_SIZE, 1, 40),
         depth              = asNumber(pick(options.depth, W.Depth), DEFAULT_DEPTH, 0, 3),
         depthColor         = asColor(pick(options.depthColor, W.DepthColor), Color3.fromRGB(15, 15, 15)),
         color              = asColor(pick(options.color, W.TextColor), Color3.fromRGB(255, 255, 255)),
@@ -523,6 +540,23 @@ function UCam.setWatermarkText(index, text)
     W.Text = body
     refreshItem(item)
     notifySaved()
+    return true
+end
+
+--- Multiplica el tamaño de letra de la marca seleccionada (o el valor por
+-- defecto si no hay ninguna). Pensado para los botones + / − de la pestaña.
+function UCam.scaleWatermark(factor)
+    factor = tonumber(factor) or 1
+    if factor <= 0 then factor = 1 end
+    local item = selectedItem()
+    if item and item.part and item.part.Parent then
+        item.textSize = UCam.clamp((tonumber(item.textSize) or DEFAULT_TEXT_SIZE) * factor, 1, 40)
+        W.TextSize = item.textSize
+        refreshItem(item)
+        notifySaved()
+        return true
+    end
+    W.TextSize = UCam.clamp((tonumber(W.TextSize) or DEFAULT_TEXT_SIZE) * factor, 1, 40)
     return true
 end
 

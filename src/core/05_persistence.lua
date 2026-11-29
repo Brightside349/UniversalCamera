@@ -528,7 +528,7 @@ local function serializeWatermarks(items)
                 cf                     = serCFrame(item.cf),
                 mode                   = tostring(item.mode or "Cartel"),
                 font                   = tostring(item.font or "GothamBlack"),
-                textSize               = tonumber(item.textSize) or 3,
+                textSize               = tonumber(item.textSize) or 5,
                 depth                  = tonumber(item.depth) or 0.5,
                 depthColor             = serColor3Safe(item.depthColor),
                 color                  = serColor3Safe(item.color),

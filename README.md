@@ -559,7 +559,21 @@ para filmar tomas de camara.
   estilo del relieve se guarda con cada marca.
 - El Loader apunta al tag `v14.3.1`.
 
-> Version estable: `v14.3.1`.
+### v14.3.2
+
+- **El tamaño está donde se usa**: el slider de tamaño (1–30 studs) y los
+  botones **＋ x2 / － /2** viven en la sección de creación, junto a los botones
+  de colocar; antes quedaban al final de Personalización y parecía que la marca
+  no se podía agrandar. El valor por defecto pasa a 5 studs.
+- **Modo Plano nítido**: el `SurfaceGui` pasa de 64 a 128 px/stud y la letra se
+  fija en píxeles del lienzo (`TextScaled` desactivado), así que el tamaño es
+  exacto y no se ve pixelado al acercarse. En modo Cartel el texto lo sigue
+  escalando el billboard, que se dibuja vectorial y no pixela.
+- El estilo y el tamaño se aplican en el acto a la marca seleccionada y a las
+  nuevas.
+- El Loader apunta al tag `v14.3.2`.
+
+> Version estable: `v14.3.2`.
 >
 > Novedades v11: pestaña 🪑 Props (spawn por ID, mover con cámara, rotar,
 > escalar, snap al suelo, colisión y persistencia), eliminación de opciones
@@ -569,7 +583,7 @@ para filmar tomas de camara.
 
 Pega el contenido de `Loader.lua` en el entorno de ejecucion. El Loader
 descarga las partes de `src/` desde GitHub raw y usa jsDelivr como fallback.
-La version publicada apunta al tag `v14.3.1`.
+La version publicada apunta al tag `v14.3.2`.
 
 Para probar una rama de desarrollo, cambia temporalmente:
 
@@ -580,7 +594,7 @@ local VERSION = "main"
 Para una ejecucion reproducible, conserva un tag:
 
 ```lua
-local VERSION = "v14.3.1"
+local VERSION = "v14.3.2"
 ```
 
 ## Interfaz (v13)

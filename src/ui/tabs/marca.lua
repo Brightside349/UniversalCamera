@@ -34,7 +34,7 @@ function UCam.build_marca(Window)
     Tab:CreateSection("Marca de agua en texto")
     Tab:CreateParagraph({
         Title = "Tu firma dentro del mapa",
-        Content = "Escribe el texto (ej: @brightside_ins) y colócalo frente a la cámara o donde miras. Debajo, en Personalización, cambias color, tamaño de letra y grosor 3D. Se crea en tu cliente: solo tú la ves y nunca se envía al servidor.",
+        Content = "Escribe el texto (ej: @brightside_ins), elige el tamaño en studs y colócalo frente a la cámara o donde miras. En Personalización tienes color, relieve 3D y contorno. Se crea en tu cliente: solo tú la ves y nunca se envía al servidor.",
     })
     local textInput = W.Text
     Tab:CreateInput({
@@ -43,6 +43,35 @@ function UCam.build_marca(Window)
         CurrentValue = W.Text,
         RemoveTextAfterFocusLost = false,
         Callback = function(value) textInput = tostring(value or "") end,
+    })
+    -- El tamaño vive aquí arriba, junto a los botones de colocar: es lo
+    -- primero que se toca y antes había que bajar hasta Personalización.
+    local function applyTextSize(value)
+        local size = UCam.clamp(tonumber(value) or W.TextSize or 5, 1, 40)
+        W.TextSize = size
+        if W.Selected > 0 then
+            UCam.updateSelectedWatermark({ textSize = size })
+        end
+    end
+    local sizeSlider = Tab:CreateSlider({
+        Name = "Tamaño del texto (studs)",
+        Range = { 1, 30 }, Increment = 1, Suffix = "st",
+        CurrentValue = W.TextSize,
+        Callback = applyTextSize,
+    })
+    Tab:CreateButton({
+        Name = "＋ Texto más grande (x2)",
+        Callback = function()
+            UCam.scaleWatermark(2)
+            pcall(function() sizeSlider:Set(W.TextSize) end)
+        end,
+    })
+    Tab:CreateButton({
+        Name = "－ Texto más pequeño (/2)",
+        Callback = function()
+            UCam.scaleWatermark(0.5)
+            pcall(function() sizeSlider:Set(W.TextSize) end)
+        end,
     })
     Tab:CreateButton({
         Name = "✨ Colocar frente a la cámara",
@@ -219,10 +248,9 @@ function UCam.build_marca(Window)
             if font then style({ font = font }) end
         end,
     })
-    Tab:CreateSlider({
-        Name = "Tamaño del texto (alto de letra)", Range = { 0.5, 40 }, Increment = 0.5, Suffix = "st",
-        CurrentValue = W.TextSize,
-        Callback = function(v) style({ textSize = v }) end,
+    Tab:CreateParagraph({
+        Title = "Tamaño",
+        Content = "El tamaño de letra (en studs) está arriba, en la sección de creación: cambia ahí y la marca seleccionada se redimensiona al momento.",
     })
     Tab:CreateSlider({
         Name = "Grosor 3D (relieve)", Range = { 0, 3 }, Increment = 0.1, Suffix = "st",
