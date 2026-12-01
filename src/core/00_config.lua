@@ -1020,7 +1020,7 @@ UCam.Watermark = {
     },
     TextColor        = Color3.fromRGB(255, 255, 255),
     TextTransparency = 0,
-    TextSize         = 5,       -- alto real de la letra, en studs
+    TextSize         = 1,       -- alto real de la letra, en studs (minimo 0.1)
     Depth            = 0.5,     -- grosor del relieve 3D, en studs (0 = plano)
     DepthColor       = Color3.fromRGB(15, 15, 15),
     Stroke           = true,    -- contorno con grosor real (UIStroke)

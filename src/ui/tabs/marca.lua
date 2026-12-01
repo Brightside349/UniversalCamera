@@ -12,6 +12,12 @@ function UCam.build_marca(Window)
     local W = UCam.Watermark
 
     local listDropdown
+    local moveToggle
+    -- El runtime suelta el arrastre al colocar/empujar/girar: el toggle
+    -- debe reflejarlo o queda encendido y la marca parece perseguirte.
+    local function syncMoveToggle()
+        pcall(function() moveToggle:Set(W.MoveMode) end)
+    end
     local function refreshList()
         pcall(function()
             local items = UCam.getWatermarksList()
@@ -47,7 +53,7 @@ function UCam.build_marca(Window)
     -- El tamaño vive aquí arriba, junto a los botones de colocar: es lo
     -- primero que se toca y antes había que bajar hasta Personalización.
     local function applyTextSize(value)
-        local size = UCam.clamp(tonumber(value) or W.TextSize or 5, 1, 40)
+        local size = UCam.clamp(tonumber(value) or W.TextSize or 1, 0.1, 40)
         W.TextSize = size
         if W.Selected > 0 then
             UCam.updateSelectedWatermark({ textSize = size })
@@ -55,7 +61,7 @@ function UCam.build_marca(Window)
     end
     local sizeSlider = Tab:CreateSlider({
         Name = "Tamaño del texto (studs)",
-        Range = { 1, 30 }, Increment = 1, Suffix = "st",
+        Range = { 0.1, 30 }, Increment = 0.1, Suffix = "st",
         CurrentValue = W.TextSize,
         Callback = applyTextSize,
     })
@@ -81,6 +87,7 @@ function UCam.build_marca(Window)
                 UCam.notify("Marca", msg, 5, { important = true })
             else
                 refreshList()
+                syncMoveToggle()
             end
         end,
     })
@@ -94,6 +101,7 @@ function UCam.build_marca(Window)
             end
             UCam.placeWatermarkWhereLooking()
             refreshList()
+            syncMoveToggle()
         end,
     })
 
@@ -110,6 +118,7 @@ function UCam.build_marca(Window)
             local value = UCam.resolveDropdownValue(options)
             if not value then return end
             UCam.selectWatermark(tonumber(value:match("^(%d+)")) or 0)
+            syncMoveToggle()
         end,
     })
     Tab:CreateButton({
@@ -132,12 +141,13 @@ function UCam.build_marca(Window)
     -- MOVER
     -- ============================================================
     Tab:CreateSection("Mover")
-    Tab:CreateToggle({
+    moveToggle = Tab:CreateToggle({
         Name = "🖐 Mover con la cámara",
         CurrentValue = W.MoveMode,
         Callback = function(v)
             if v and W.Selected == 0 then
                 UCam.notify("Marca", "Selecciona una marca primero.", 4)
+                syncMoveToggle()
                 return
             end
             UCam.attachWatermarkToCamera(v)
@@ -150,7 +160,10 @@ function UCam.build_marca(Window)
     })
     Tab:CreateButton({
         Name = "🎯 Colocar donde miro",
-        Callback = function() UCam.placeWatermarkWhereLooking() end,
+        Callback = function()
+            UCam.placeWatermarkWhereLooking()
+            syncMoveToggle()
+        end,
     })
     Tab:CreateButton({
         Name = "⬇ Apoyar en el suelo",
@@ -158,6 +171,7 @@ function UCam.build_marca(Window)
             if not UCam.snapWatermarkToGround() then
                 UCam.notify("Marca", "No hay suelo debajo de la marca.", 3)
             end
+            syncMoveToggle()
         end,
     })
     Tab:CreateToggle({
@@ -173,19 +187,31 @@ function UCam.build_marca(Window)
     })
     Tab:CreateButton({
         Name = "← Izquierda",
-        Callback = function() UCam.nudgeWatermark(Vector3.new(-step, 0, 0)) end,
+        Callback = function()
+            UCam.nudgeWatermark(Vector3.new(-step, 0, 0))
+            syncMoveToggle()
+        end,
     })
     Tab:CreateButton({
         Name = "→ Derecha",
-        Callback = function() UCam.nudgeWatermark(Vector3.new(step, 0, 0)) end,
+        Callback = function()
+            UCam.nudgeWatermark(Vector3.new(step, 0, 0))
+            syncMoveToggle()
+        end,
     })
     Tab:CreateButton({
         Name = "↑ Subir",
-        Callback = function() UCam.nudgeWatermark(Vector3.new(0, step, 0)) end,
+        Callback = function()
+            UCam.nudgeWatermark(Vector3.new(0, step, 0))
+            syncMoveToggle()
+        end,
     })
     Tab:CreateButton({
         Name = "↓ Bajar",
-        Callback = function() UCam.nudgeWatermark(Vector3.new(0, -step, 0)) end,
+        Callback = function()
+            UCam.nudgeWatermark(Vector3.new(0, -step, 0))
+            syncMoveToggle()
+        end,
     })
 
     -- ============================================================
@@ -213,11 +239,17 @@ function UCam.build_marca(Window)
     })
     Tab:CreateButton({
         Name = "↺ Girar izquierda",
-        Callback = function() UCam.rotateWatermark(axis, -degrees) end,
+        Callback = function()
+            UCam.rotateWatermark(axis, -degrees)
+            syncMoveToggle()
+        end,
     })
     Tab:CreateButton({
         Name = "↻ Girar derecha",
-        Callback = function() UCam.rotateWatermark(axis, degrees) end,
+        Callback = function()
+            UCam.rotateWatermark(axis, degrees)
+            syncMoveToggle()
+        end,
     })
 
     -- ============================================================
@@ -352,6 +384,7 @@ function UCam.build_marca(Window)
             end
             UCam.deleteWatermark(W.Selected)
             refreshList()
+            syncMoveToggle()
         end,
     })
     Tab:CreateButton({
@@ -359,6 +392,7 @@ function UCam.build_marca(Window)
         Callback = function()
             UCam.clearWatermarks()
             refreshList()
+            syncMoveToggle()
         end,
     })
 

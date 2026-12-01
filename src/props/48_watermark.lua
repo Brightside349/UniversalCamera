@@ -27,13 +27,29 @@ local UCam = _G.UCam
 local W = UCam.Watermark
 
 local DEFAULT_FONT = "GothamBlack"
-local DEFAULT_TEXT_SIZE = 5   -- alto de la letra, en studs
+local DEFAULT_TEXT_SIZE = 1   -- alto de la letra, en studs
+local MIN_TEXT_SIZE = 0.1     -- una firma pequeña no puede toparse en 2 studs
+local MAX_TEXT_SIZE = 40
 local DEFAULT_DEPTH = 0.5     -- grosor del relieve 3D, en studs
 local MAX_TEXT = 120
 local RELIEF_LAYERS = 8
--- Resolución del SurfaceGui del modo Plano: 64 px/stud se veía borroso al
--- acercarse. 128 es lo máximo que conviene pedir sin texturas gigantes.
-local PLANO_PIXELS_PER_STUD = 128
+-- Resolución del SurfaceGui del modo Plano. Roblox topa TextLabel.TextSize
+-- en 100 px, así que el texto NO se posiciona en píxeles: se deja TextScaled
+-- y lo que se sube es la resolución del lienzo (PixelsPerStud). Así la letra
+-- ocupa siempre el cartel completo y se ve nítida de cerca.
+-- 4096 px de lienzo es el máximo razonable para una textura de SurfaceGui.
+local MAX_CANVAS_PX = 4096
+local MIN_PIXELS_PER_STUD = 32
+local MAX_PIXELS_PER_STUD = 128
+
+-- Resolución del lienzo para un ancho dado en studs (acotada).
+local function pixelsPerStud(widthStuds)
+    local width = math.max(tonumber(widthStuds) or 1, 0.5)
+    local pps = math.floor(MAX_CANVAS_PX / width + 0.5)
+    if pps < MIN_PIXELS_PER_STUD then pps = MIN_PIXELS_PER_STUD end
+    if pps > MAX_PIXELS_PER_STUD then pps = MAX_PIXELS_PER_STUD end
+    return pps
+end
 
 local TextService = game:GetService("TextService")
 
@@ -87,7 +103,7 @@ end
 -- de la letra y no se encoge para caber en un ancho fijo.
 local function measureText(item)
     local font = fontOf(item.font)
-    local size = asNumber(item.textSize, DEFAULT_TEXT_SIZE, 0.5, 40)
+    local size = asNumber(item.textSize, DEFAULT_TEXT_SIZE, MIN_TEXT_SIZE, MAX_TEXT_SIZE)
     local ok, bounds = pcall(function()
         return TextService:GetTextSize(item.text, 100, font, Vector2.new(10000, 10000))
     end)
@@ -115,6 +131,15 @@ end
 
 local function itemAt(index)
     return W.Items[math.floor(tonumber(index) or 0)]
+end
+
+-- Suelta el arrastre con la cámara. Sin esto, "Colocar donde miro" o
+-- "Apoyar en el suelo" duraban un frame: el RenderStepped del arrastre
+-- devolvía la marca a delante de la cámara y parecía que la seguía.
+local function releaseDrag()
+    W.MoveMode = false
+    W._attachedIndex = 0
+    W.DragOffset = 0
 end
 
 local function setItemCF(item, cf)
@@ -160,11 +185,8 @@ local function applyRelief(item)
     local width = math.max(tonumber(item.width) or 1, 0.5)
     local height = math.max(tonumber(item.height) or 1, 0.5)
     local step = show and (thickness / #layers) or 0
-    -- En Plano la letra se fija en píxeles del lienzo (nítida y sin que el
-    -- autoajuste la encoja); en Cartel la escala el propio billboard.
-    local surface = item.gui and item.gui:IsA("SurfaceGui")
-    local pixels = math.max(1, math.floor(asNumber(item.textSize, DEFAULT_TEXT_SIZE, 1, 40)
-        * PLANO_PIXELS_PER_STUD + 0.5))
+    -- TextScaled en los dos modos: en Plano el lienzo ya es de alta
+    -- resolución, y en Cartel el billboard se mide en studs.
     for i, layer in ipairs(layers) do
         layer.Visible = show
         layer.Text = item.text
@@ -172,8 +194,7 @@ local function applyRelief(item)
         layer.TextColor3 = color
         layer.TextTransparency = asNumber(item.textTransparency, 0, 0, 1)
         layer.TextXAlignment = alignOf(item.align)
-        layer.TextScaled = not surface
-        layer.TextSize = pixels
+        layer.TextScaled = true
         layer.Position = UDim2.fromScale(step / width * i, step / height * i)
     end
 end
@@ -189,13 +210,10 @@ local function applyLabel(item)
     label.TextXAlignment = alignOf(item.align)
     label.TextYAlignment = Enum.TextYAlignment.Center
 
-    -- Plano: píxeles del lienzo = studs x PixelsPerStud, así que fijar
-    -- TextSize da exactamente "textSize" studs de letra y texto nítido.
-    -- Cartel: el billboard se mide en studs y TextScaled hace el resto.
-    local surface = label.Parent and label.Parent:IsA("SurfaceGui")
-    label.TextScaled = not surface
-    label.TextSize = math.max(1, math.floor(
-        asNumber(item.textSize, DEFAULT_TEXT_SIZE, 1, 40) * PLANO_PIXELS_PER_STUD + 0.5))
+    -- TextScaled en ambos modos: el label ocupa todo el cartel, y el cartel
+    -- ya mide lo que ocupa la frase en studs (autoSize). Fijar TextSize era
+    -- el bug: Roblox lo topa en 100 px y en Plano el lienzo mide miles.
+    label.TextScaled = true
     label.TextWrapped = false
     label.RichText = false
 
@@ -256,7 +274,7 @@ local function buildGui(item)
         gui.Name = "UCam_MarcaGui"
         gui.Face = Enum.NormalId.Front
         gui.SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud
-        gui.PixelsPerStud = PLANO_PIXELS_PER_STUD
+        gui.PixelsPerStud = pixelsPerStud(item.width)
         pcall(function() gui.LightInfluence = 0 end)
         pcall(function() gui.AlwaysOnTop = item.alwaysOnTop == true end)
         label.Parent = gui
@@ -323,6 +341,9 @@ local function refreshItem(item)
         gui.Size = UDim2.fromScale(item.width, item.height)
         pcall(function() gui.AlwaysOnTop = item.alwaysOnTop == true end)
     else
+        -- El ancho cambió con el tamaño de letra: el lienzo se recalcula
+        -- para mantener la máxima nitidez posible.
+        pcall(function() gui.PixelsPerStud = pixelsPerStud(item.width) end)
         pcall(function() gui.AlwaysOnTop = item.alwaysOnTop == true end)
     end
     applyLabel(item)
@@ -372,6 +393,10 @@ function UCam.spawnWatermark(text, options)
         return false, "Escribe un texto para la marca (ej: @brightside_ins)."
     end
 
+    -- Una marca nueva nace quieta: si había otra arrastrándose con la
+    -- cámara, se suelta para que no siga persiguiendo al jugador.
+    releaseDrag()
+
     local cf = options.cf
     if typeof(cf) ~= "CFrame" then
         local cam = workspace.CurrentCamera
@@ -394,7 +419,7 @@ function UCam.spawnWatermark(text, options)
         cf                 = cf,
         mode               = mode,
         font               = tostring(pick(options.font, W.Font) or DEFAULT_FONT),
-        textSize           = asNumber(pick(options.textSize, W.TextSize), DEFAULT_TEXT_SIZE, 1, 40),
+        textSize           = asNumber(pick(options.textSize, W.TextSize), DEFAULT_TEXT_SIZE, MIN_TEXT_SIZE, MAX_TEXT_SIZE),
         depth              = asNumber(pick(options.depth, W.Depth), DEFAULT_DEPTH, 0, 3),
         depthColor         = asColor(pick(options.depthColor, W.DepthColor), Color3.fromRGB(15, 15, 15)),
         color              = asColor(pick(options.color, W.TextColor), Color3.fromRGB(255, 255, 255)),
@@ -550,13 +575,13 @@ function UCam.scaleWatermark(factor)
     if factor <= 0 then factor = 1 end
     local item = selectedItem()
     if item and item.part and item.part.Parent then
-        item.textSize = UCam.clamp((tonumber(item.textSize) or DEFAULT_TEXT_SIZE) * factor, 1, 40)
+        item.textSize = UCam.clamp((tonumber(item.textSize) or DEFAULT_TEXT_SIZE) * factor, MIN_TEXT_SIZE, MAX_TEXT_SIZE)
         W.TextSize = item.textSize
         refreshItem(item)
         notifySaved()
         return true
     end
-    W.TextSize = UCam.clamp((tonumber(W.TextSize) or DEFAULT_TEXT_SIZE) * factor, 1, 40)
+    W.TextSize = UCam.clamp((tonumber(W.TextSize) or DEFAULT_TEXT_SIZE) * factor, MIN_TEXT_SIZE, MAX_TEXT_SIZE)
     return true
 end
 
@@ -615,6 +640,7 @@ function UCam.placeWatermarkWhereLooking()
     local cam = workspace.CurrentCamera
     if not cam then return false end
 
+    releaseDrag()
     local camCF = cam.CFrame
     local result = workspace:Raycast(camCF.Position, camCF.LookVector * 1000, raycastFilter({ item.part }))
     local cf
@@ -640,6 +666,7 @@ function UCam.snapWatermarkToGround()
     local item = selectedItem()
     if not (item and item.part and item.part.Parent) then return false end
 
+    releaseDrag()
     local origin = item.part.Position + Vector3.new(0, 5, 0)
     local result = workspace:Raycast(origin, Vector3.new(0, -1000, 0), raycastFilter({ item.part }))
     if not result then return false end
@@ -663,6 +690,7 @@ function UCam.nudgeWatermark(offset)
     local item = selectedItem()
     if not (item and item.part and item.part.Parent) then return false end
     if typeof(offset) ~= "Vector3" then return false end
+    releaseDrag()
     local ok = setItemCF(item, item.part.CFrame + offset)
     if ok then notifySaved() end
     return ok
@@ -671,6 +699,7 @@ end
 function UCam.rotateWatermark(axis, degrees)
     local item = selectedItem()
     if not (item and item.part and item.part.Parent) then return false end
+    releaseDrag()
     local rad = math.rad(tonumber(degrees) or 15)
     local rot
     if axis == "pitch" then

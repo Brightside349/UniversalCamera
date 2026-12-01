@@ -573,7 +573,21 @@ para filmar tomas de camara.
   nuevas.
 - El Loader apunta al tag `v14.3.2`.
 
-> Version estable: `v14.3.2`.
+### v14.3.3
+
+- **La marca se queda donde la colocas**: colocar donde miras, apoyar en el
+  suelo, empujar o girar sueltan el arrastre "Mover con la cámara". Antes el
+  RenderStepped del arrastre devolvía la marca a delante de la cámara cada
+  frame y parecía que te perseguía por todo el mapa. Colocar una marca nueva
+  también suelta el arrastre de la anterior, y el toggle se apaga solo cuando
+  el arrastre termina.
+- **Tamaño de verdad pequeño**: el mínimo de letra baja de 2 studs a 0.1
+  (slider 0.1–30 con paso de 0.1) y el valor por defecto pasa de 5 a 1 stud.
+  Antes el botón /2 se topaba en 2 studs y la marca seguía siendo más alta
+  que el personaje.
+- El Loader apunta al tag `v14.3.3`.
+
+> Version estable: `v14.3.3`.
 >
 > Novedades v11: pestaña 🪑 Props (spawn por ID, mover con cámara, rotar,
 > escalar, snap al suelo, colisión y persistencia), eliminación de opciones
@@ -583,7 +597,7 @@ para filmar tomas de camara.
 
 Pega el contenido de `Loader.lua` en el entorno de ejecucion. El Loader
 descarga las partes de `src/` desde GitHub raw y usa jsDelivr como fallback.
-La version publicada apunta al tag `v14.3.2`.
+La version publicada apunta al tag `v14.3.3`.
 
 Para probar una rama de desarrollo, cambia temporalmente:
 
@@ -594,7 +608,7 @@ local VERSION = "main"
 Para una ejecucion reproducible, conserva un tag:
 
 ```lua
-local VERSION = "v14.3.2"
+local VERSION = "v14.3.3"
 ```
 
 ## Interfaz (v13)
