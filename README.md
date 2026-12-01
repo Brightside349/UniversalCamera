@@ -587,7 +587,20 @@ para filmar tomas de camara.
   que el personaje.
 - El Loader apunta al tag `v14.3.3`.
 
-> Version estable: `v14.3.3`.
+### v14.3.4
+
+- **Agrandar/achicar ya escala la letra, no solo la hitbox**: el motor
+  rasteriza el texto sin RichText a un máximo de 100 px y `TextScaled` sobre
+  lienzos grandes se topa ahí, así que la placa crecía con el slider pero la
+  letra se quedaba diminuta. Ahora el lienzo se dimensiona para que la letra
+  quepa en ~100 px y el `TextSize` se fija en píxeles exactos derivados de
+  los studs: el tamaño es real y lineal en los dos modos.
+- **Cartel sin BillboardGui**: la placa del modo Cartel gira cada frame para
+  mirar a la cámara (mismo aspecto que antes) y se pinta con el mismo
+  SurfaceGui exacto que Plano; el BillboardGui tenía el mismo tope de 100 px.
+- El Loader apunta al tag `v14.3.4`.
+
+> Version estable: `v14.3.4`.
 >
 > Novedades v11: pestaña 🪑 Props (spawn por ID, mover con cámara, rotar,
 > escalar, snap al suelo, colisión y persistencia), eliminación de opciones
@@ -597,7 +610,7 @@ para filmar tomas de camara.
 
 Pega el contenido de `Loader.lua` en el entorno de ejecucion. El Loader
 descarga las partes de `src/` desde GitHub raw y usa jsDelivr como fallback.
-La version publicada apunta al tag `v14.3.3`.
+La version publicada apunta al tag `v14.3.4`.
 
 Para probar una rama de desarrollo, cambia temporalmente:
 
@@ -608,7 +621,7 @@ local VERSION = "main"
 Para una ejecucion reproducible, conserva un tag:
 
 ```lua
-local VERSION = "v14.3.3"
+local VERSION = "v14.3.4"
 ```
 
 ## Interfaz (v13)

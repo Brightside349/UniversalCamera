@@ -6,11 +6,12 @@
 -- se envía nada al servidor (igual que Props y Clones).
 --
 -- Dos modos:
---   "Cartel"  BillboardGui: siempre mira a la cámara. Sirve para
---             firmar una toma desde cualquier ángulo.
---   "Plano"   SurfaceGui sobre una placa: queda pintada en el
---             mundo y gira con lo que tenga alrededor (pared,
---             valla, suelo).
+--   "Cartel"  la placa gira cada frame para mirar a la cámara. Sirve
+--             para firmar una toma desde cualquier ángulo.
+--   "Plano"   la placa queda pintada en el mundo y gira con lo que
+--             tenga alrededor (pared, valla, suelo).
+-- Los dos se pintan con SurfaceGui y TextSize en píxeles exactos: el
+-- tamaño en studs es real y no lo topa el raster de 100 px del motor.
 --
 -- Dependencias: core/00_config.lua, core/10_utils.lua
 -- Expone (UCam.*):
@@ -33,22 +34,35 @@ local MAX_TEXT_SIZE = 40
 local DEFAULT_DEPTH = 0.5     -- grosor del relieve 3D, en studs
 local MAX_TEXT = 120
 local RELIEF_LAYERS = 8
--- Resolución del SurfaceGui del modo Plano. Roblox topa TextLabel.TextSize
--- en 100 px, así que el texto NO se posiciona en píxeles: se deja TextScaled
--- y lo que se sube es la resolución del lienzo (PixelsPerStud). Así la letra
--- ocupa siempre el cartel completo y se ve nítida de cerca.
--- 4096 px de lienzo es el máximo razonable para una textura de SurfaceGui.
+-- El motor rasteriza el texto sin RichText a un máximo de 100 px de alto.
+-- Con TextScaled sobre un lienzo grande el ajuste se topa en ese tope: la
+-- placa (hitbox) crecía con el slider pero la letra se quedaba diminuta.
+-- Por eso el lienzo se dimensiona para que la letra quepa en ~100 px y el
+-- TextSize se fija en píxeles exactos: el tamaño en studs sale siempre
+-- exacto, sin depender de TextScaled ni del modo.
 local MAX_CANVAS_PX = 4096
-local MIN_PIXELS_PER_STUD = 32
-local MAX_PIXELS_PER_STUD = 128
+local MAX_FONT_PX = 100
 
--- Resolución del lienzo para un ancho dado en studs (acotada).
-local function pixelsPerStud(widthStuds)
-    local width = math.max(tonumber(widthStuds) or 1, 0.5)
-    local pps = math.floor(MAX_CANVAS_PX / width + 0.5)
-    if pps < MIN_PIXELS_PER_STUD then pps = MIN_PIXELS_PER_STUD end
-    if pps > MAX_PIXELS_PER_STUD then pps = MAX_PIXELS_PER_STUD end
+-- Resolución del lienzo: alto de letra ~100 px (el máximo nítido del motor)
+-- y nunca más de 4096 px por lado.
+local function pixelsPerStud(item)
+    local width = math.max(tonumber(item.width) or 1, 0.5)
+    local height = math.max(tonumber(item.height) or 1, 0.5)
+    local pps = math.floor(math.min(
+        MAX_FONT_PX / height,
+        MAX_CANVAS_PX / width,
+        MAX_CANVAS_PX / height
+    ))
+    if pps < 1 then pps = 1 end
     return pps
+end
+
+-- TextSize en píxeles del lienzo para que el alto de letra en studs sea
+-- exactamente el pedido (el alto medido lleva 8% de aire).
+local function fontPixels(item, pps)
+    local pxH = math.max(tonumber(item._pxH) or 100, 1)
+    local canvasH = math.max(tonumber(item.height) or 1, 0.5) * pps
+    return UCam.clamp(math.floor(canvasH * 100 / (1.08 * pxH)), 1, MAX_FONT_PX)
 end
 
 local TextService = game:GetService("TextService")
@@ -112,6 +126,7 @@ local function measureText(item)
         pxW = math.max(tonumber(bounds.X) or pxW, 1)
         pxH = math.max(tonumber(bounds.Y) or pxH, 1)
     end
+    item._pxW, item._pxH = pxW, pxH
     local scale = size / 100
     -- 4% de aire: el contorno nunca se recorta contra el borde.
     return math.max(pxW * scale * 1.04, 1), math.max(pxH * scale * 1.08, 0.5)
@@ -185,8 +200,6 @@ local function applyRelief(item)
     local width = math.max(tonumber(item.width) or 1, 0.5)
     local height = math.max(tonumber(item.height) or 1, 0.5)
     local step = show and (thickness / #layers) or 0
-    -- TextScaled en los dos modos: en Plano el lienzo ya es de alta
-    -- resolución, y en Cartel el billboard se mide en studs.
     for i, layer in ipairs(layers) do
         layer.Visible = show
         layer.Text = item.text
@@ -194,7 +207,8 @@ local function applyRelief(item)
         layer.TextColor3 = color
         layer.TextTransparency = asNumber(item.textTransparency, 0, 0, 1)
         layer.TextXAlignment = alignOf(item.align)
-        layer.TextScaled = true
+        layer.TextScaled = false
+        layer.TextSize = item._fontPx or MAX_FONT_PX
         layer.Position = UDim2.fromScale(step / width * i, step / height * i)
     end
 end
@@ -210,10 +224,12 @@ local function applyLabel(item)
     label.TextXAlignment = alignOf(item.align)
     label.TextYAlignment = Enum.TextYAlignment.Center
 
-    -- TextScaled en ambos modos: el label ocupa todo el cartel, y el cartel
-    -- ya mide lo que ocupa la frase en studs (autoSize). Fijar TextSize era
-    -- el bug: Roblox lo topa en 100 px y en Plano el lienzo mide miles.
-    label.TextScaled = true
+    -- TextSize fijo en píxeles del lienzo (calculado desde los studs): con
+    -- TextScaled el motor topa el raster en 100 px y la letra dejaba de
+    -- crecer aunque la placa sí creciera.
+    item._fontPx = fontPixels(item, item._pps or pixelsPerStud(item))
+    label.TextScaled = false
+    label.TextSize = item._fontPx
     label.TextWrapped = false
     label.RichText = false
 
@@ -258,39 +274,33 @@ local function buildGui(item)
     destroyGui(item)
     if not (item.part and item.part.Parent) then return end
 
+    item._pps = pixelsPerStud(item)
+
     local label = Instance.new("TextLabel")
     label.Name = "UCam_MarcaTexto"
     label.Size = UDim2.fromScale(1, 1)
     label.BackgroundTransparency = 1
     label.BorderSizePixel = 0
-    label.TextScaled = true
+    label.TextScaled = false
     label.TextWrapped = false
     label.RichText = false
     item.label = label
 
-    local gui
-    if item.mode == "Plano" then
-        gui = Instance.new("SurfaceGui")
-        gui.Name = "UCam_MarcaGui"
-        gui.Face = Enum.NormalId.Front
-        gui.SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud
-        gui.PixelsPerStud = pixelsPerStud(item.width)
-        pcall(function() gui.LightInfluence = 0 end)
-        pcall(function() gui.AlwaysOnTop = item.alwaysOnTop == true end)
-        label.Parent = gui
-        gui.Adornee = item.part
-        gui.Parent = item.part
-    else
-        gui = Instance.new("BillboardGui")
-        gui.Name = "UCam_MarcaGui"
-        gui.Adornee = item.part
-        gui.AlwaysOnTop = item.alwaysOnTop == true
-        gui.Size = UDim2.fromScale(item.width, item.height)
-        pcall(function() gui.LightInfluence = 0 end)
-        pcall(function() gui.MaxDistance = 5000 end)
-        label.Parent = gui
-        gui.Parent = item.part
-    end
+    -- Un solo camino de render para los dos modos: SurfaceGui con el
+    -- TextSize en píxeles exactos. "Cartel" gira la placa hacia la cámara
+    -- cada frame (faceCartelMarks) en vez de usar BillboardGui, cuyo
+    -- TextScaled también se topa en el raster de 100 px.
+    local gui = Instance.new("SurfaceGui")
+    gui.Name = "UCam_MarcaGui"
+    gui.Face = Enum.NormalId.Front
+    gui.SizingMode = Enum.SurfaceGuiSizingMode.PixelsPerStud
+    gui.PixelsPerStud = item._pps
+    pcall(function() gui.LightInfluence = 0 end)
+    pcall(function() gui.AlwaysOnTop = item.alwaysOnTop == true end)
+    pcall(function() gui.MaxDistance = 5000 end)
+    label.Parent = gui
+    gui.Adornee = item.part
+    gui.Parent = item.part
 
     gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
     label.ZIndex = 10
@@ -303,7 +313,7 @@ local function buildGui(item)
         layer.Size = UDim2.fromScale(1, 1)
         layer.BackgroundTransparency = 1
         layer.BorderSizePixel = 0
-        layer.TextScaled = true
+        layer.TextScaled = false
         layer.TextWrapped = false
         layer.RichText = false
         layer.TextStrokeTransparency = 1
@@ -317,35 +327,27 @@ local function buildGui(item)
     applyLabel(item)
 end
 
--- Aplica tamaño de placa y, si cambió el modo, reconstruye la GUI.
+-- Aplica tamaño de placa, resolución del lienzo y estilo.
 local function refreshItem(item)
     if not (item and item.part and item.part.Parent) then return end
 
     autoSize(item)
+    item._pps = pixelsPerStud(item)
 
     pcall(function()
         item.part.Size = Vector3.new(item.width, item.height, 0.15)
     end)
+    -- La orientación guardada manda; en Cartel el render loop la sobrescribe
+    -- cada frame para mirar a la cámara.
+    pcall(function() item.part.CFrame = item.cf end)
 
-    local wantSurface = item.mode == "Plano"
-    local gui = item.gui
-    local isSurface = gui and gui:IsA("SurfaceGui")
-    local isBillboard = gui and gui:IsA("BillboardGui")
-
-    if not gui or (wantSurface and not isSurface) or ((not wantSurface) and not isBillboard) then
+    if not item.gui then
         buildGui(item)
         return
     end
 
-    if isBillboard then
-        gui.Size = UDim2.fromScale(item.width, item.height)
-        pcall(function() gui.AlwaysOnTop = item.alwaysOnTop == true end)
-    else
-        -- El ancho cambió con el tamaño de letra: el lienzo se recalcula
-        -- para mantener la máxima nitidez posible.
-        pcall(function() gui.PixelsPerStud = pixelsPerStud(item.width) end)
-        pcall(function() gui.AlwaysOnTop = item.alwaysOnTop == true end)
-    end
+    pcall(function() item.gui.PixelsPerStud = item._pps end)
+    pcall(function() item.gui.AlwaysOnTop = item.alwaysOnTop == true end)
     applyLabel(item)
 end
 
@@ -799,6 +801,22 @@ end
 -- RENDER LOOP: arrastre con la cámara + zoom con la rueda
 -- ============================================================
 
+-- Cartel: la placa mira a la cámara cada frame (sustituye al BillboardGui).
+-- Solo se toca la rotación renderizada; item.cf guarda la colocación.
+local function faceCartelMarks()
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+    local camPos = cam.CFrame.Position
+    for _, item in ipairs(W.Items) do
+        if item.mode == "Cartel" and item.cf and item.part and item.part.Parent then
+            local pos = item.cf.Position
+            if (camPos - pos).Magnitude > 0.05 then
+                pcall(function() item.part.CFrame = CFrame.lookAt(pos, camPos) end)
+            end
+        end
+    end
+end
+
 local function updateWatermarkDrag()
     if not W.MoveMode or W._attachedIndex == 0 then return end
     local item = W.Items[W._attachedIndex]
@@ -834,6 +852,9 @@ UCam.trackConnection(
 )
 
 UCam.trackConnection(
-    UCam.RunService.RenderStepped:Connect(updateWatermarkDrag),
+    UCam.RunService.RenderStepped:Connect(function()
+        updateWatermarkDrag()
+        faceCartelMarks()
+    end),
     "Watermark:Drag"
 )
