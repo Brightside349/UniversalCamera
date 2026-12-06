@@ -713,7 +713,24 @@ para filmar tomas de camara.
   (46 en total).
 - El Loader apunta al tag `v14.5.0`.
 
-> Version estable: `v14.5.0`.
+### v14.5.1
+
+- **El mapa ya no se cuela dentro de la caja**. Las paredes tapaban el fondo,
+  pero un edificio, una columna o un prop que quedara dentro se seguía viendo
+  y arruinaba el croma. Nuevo toggle **Ocultar el mapa dentro de la caja**
+  (activado por defecto): oculta solo en tu cliente las partes que caen dentro,
+  junto con sus carteles, partículas y luces de letrero. Los jugadores y los
+  clones de UCam se conservan visibles.
+- Se usa `LocalTransparencyModifier` en vez de `Transparency`, así que no
+  choca con el mundo blanco ni con los scripts del juego. Al apagar la caja o
+  cambiar a panel, cada instancia recupera su valor original.
+- La ocultación se actualiza al caminar (cada 8 st) para que la caja siga
+  limpiando el mapa nuevo que va descubriendo.
+- Pruebas: nueva prueba de ocultación/restauración del mapa y de que los
+  jugadores siguen visibles (47 en total).
+- El Loader apunta al tag `v14.5.1`.
+
+> Version estable: `v14.5.1`.
 >
 > Novedades v11: pestaña 🪑 Props (spawn por ID, mover con cámara, rotar,
 > escalar, snap al suelo, colisión y persistencia), eliminación de opciones
@@ -723,7 +740,7 @@ para filmar tomas de camara.
 
 Pega el contenido de `Loader.lua` en el entorno de ejecucion. El Loader
 descarga las partes de `src/` desde GitHub raw y usa jsDelivr como fallback.
-La version publicada apunta al tag `v14.5.0`.
+La version publicada apunta al tag `v14.5.1`.
 
 Para probar una rama de desarrollo, cambia temporalmente:
 
@@ -734,7 +751,7 @@ local VERSION = "main"
 Para una ejecucion reproducible, conserva un tag:
 
 ```lua
-local VERSION = "v14.5.0"
+local VERSION = "v14.5.1"
 ```
 
 ## Interfaz (v13)

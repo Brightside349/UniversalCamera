@@ -14,7 +14,8 @@
 --   applyCameraRotation, getKeyboardDirection, moveCamera,
 --   clearPathVisualizer, drawPathVisualizer,
 --   destroyGreenScreen, getActiveSpawnPositions,
---   pickClearDirection, updateGreenScreen, applyLightingTweaks,
+--   pickClearDirection, updateGreenScreen,
+--   hideGreenScreenMap, restoreGreenScreenMap, applyLightingTweaks,
 --   trackConnection, untrackConnection, cleanupConnections,   <- v8
 --   trackInstance, untrackInstance, cleanupInstances          <- v8
 -- ============================================================
@@ -626,6 +627,156 @@ end
 -- ============================================================
 local GREEN_SCREEN_NAME = "UCam_GreenScreen"
 local GREEN_SCREEN_THICKNESS = 1
+local GREEN_SCREEN_FOLLOW_STEP = 8
+
+-- ============================================================
+-- v14.5.1: OCULTAR EL MAPA DENTRO DE LA CAJA
+-- Las paredes tapan lo que queda fuera, pero un edificio, una columna o un
+-- cartel dentro de la caja se sigue viendo y arruina el croma. Mientras la
+-- caja esta activa se ocultan solo en tu cliente las partes que caen dentro.
+-- Los jugadores se conservan siempre. Se usa LocalTransparencyModifier en
+-- vez de Transparency para no pisar el valor que usan el mundo blanco o los
+-- scripts del juego: al restaurar, cada instancia vuelve a su valor exacto.
+-- ============================================================
+local function greenScreenProtectedSet(folder)
+    local set = {}
+    local players = UCam.Players
+    local list = players and players:GetPlayers() or {}
+    for _, player in ipairs(list) do
+        local char = player.Character
+        if char then
+            set[char] = true
+            for _, d in ipairs(char:GetDescendants()) do set[d] = true end
+        end
+    end
+    -- Por si el personaje local aun no aparece en Players (rigs propios).
+    if UCam.character then
+        set[UCam.character] = true
+        for _, d in ipairs(UCam.character:GetDescendants()) do set[d] = true end
+    end
+    if folder then set[folder] = true end
+    if UCam.camera then set[UCam.camera] = true end
+    return set
+end
+
+local function greenScreenIsProtected(inst, set)
+    local node = inst
+    while node do
+        if set[node] then return true end
+        -- Los clones, props y ayudas visuales de UCam se quedan visibles:
+        -- son parte de la grabacion, no del mapa.
+        local name = node.Name
+        if type(name) == "string" and name:sub(1, 4) == "UCam" then return true end
+        node = node.Parent
+    end
+    return false
+end
+
+local function greenScreenPartsInBox(cf, size, protected)
+    local parts = {}
+    local ok, result = pcall(function()
+        return workspace:GetPartBoundsInBox(cf, size)
+    end)
+    if ok and type(result) == "table" then
+        for _, part in ipairs(result) do
+            if not greenScreenIsProtected(part, protected) then
+                table.insert(parts, part)
+            end
+        end
+        return parts
+    end
+
+    -- Fallback para entornos sin GetPartBoundsInBox (pruebas): recorrer el
+    -- mapa y quedarse con las partes cuyo centro cae dentro de la caja.
+    local half = size * 0.5
+    local center = cf.Position
+    for _, inst in ipairs(workspace:GetDescendants()) do
+        if inst:IsA("BasePart") and inst ~= workspace.Terrain
+            and inst.Position ~= nil
+            and not greenScreenIsProtected(inst, protected) then
+            local partHalf = (inst.Size or Vector3.new()) * 0.5
+            local delta = inst.Position - center
+            if math.abs(delta.X) <= half.X + partHalf.X
+                and math.abs(delta.Y) <= half.Y + partHalf.Y
+                and math.abs(delta.Z) <= half.Z + partHalf.Z then
+                table.insert(parts, inst)
+            end
+        end
+    end
+    return parts
+end
+
+local function greenScreenHideField(hidden, inst, field, hiddenValue, defaultValue)
+    local record = hidden[inst]
+    if not record then
+        record = {}
+        hidden[inst] = record
+    end
+    if record[field] ~= nil then return end
+
+    local ok, current = pcall(function() return inst[field] end)
+    if not ok then return end
+    if current == nil then current = defaultValue end
+    if current == hiddenValue then return end
+
+    record[field] = current
+    pcall(function() inst[field] = hiddenValue end)
+end
+
+local function greenScreenHidePart(part, hidden)
+    local ok, transparency = pcall(function() return part.Transparency end)
+    if ok and transparency ~= nil and transparency < 1 then
+        greenScreenHideField(hidden, part, "LocalTransparencyModifier", 1, 0)
+    end
+
+    for _, inst in ipairs(part:GetDescendants()) do
+        if inst:IsA("Decal") or inst:IsA("Texture") then
+            local okDecal, decalTransparency = pcall(function() return inst.Transparency end)
+            if okDecal and (decalTransparency == nil or decalTransparency < 1) then
+                greenScreenHideField(hidden, inst, "LocalTransparencyModifier", 1, 0)
+            end
+        elseif inst:IsA("SurfaceGui") or inst:IsA("BillboardGui")
+            or inst:IsA("ParticleEmitter") or inst:IsA("Beam") or inst:IsA("Trail")
+            or inst:IsA("Fire") or inst:IsA("Smoke") or inst:IsA("Sparkles")
+            or inst:IsA("PointLight") or inst:IsA("SpotLight") or inst:IsA("SurfaceLight")
+            or inst:IsA("Highlight") then
+            greenScreenHideField(hidden, inst, "Enabled", false, true)
+        end
+    end
+end
+
+--- Oculta el mapa que cae dentro de la caja. Se puede llamar varias veces:
+-- solo guarda el original la primera vez y no toca lo que ya esta oculto.
+function UCam.hideGreenScreenMap(cf, size)
+    local G = UCam.GreenScreen
+    if not G.Enabled or not G.BoxMode or G.HideMap == false then return end
+    if not cf or not size then return end
+
+    G._hiddenMap = G._hiddenMap or setmetatable({}, { __mode = "k" })
+    local hidden = G._hiddenMap
+    local protected = greenScreenProtectedSet(G.Folder)
+
+    for _, part in ipairs(greenScreenPartsInBox(cf, size, protected)) do
+        greenScreenHidePart(part, hidden)
+    end
+
+    G._hidePivot = cf.Position
+end
+
+--- Devuelve el mapa a su aspecto original y olvida lo oculto.
+function UCam.restoreGreenScreenMap()
+    local G = UCam.GreenScreen
+    local hidden = G._hiddenMap
+    if hidden then
+        for inst, record in pairs(hidden) do
+            for field, value in pairs(record) do
+                pcall(function() inst[field] = value end)
+            end
+        end
+    end
+    G._hiddenMap = nil
+    G._hidePivot = nil
+end
 
 local function newGreenScreenPart(parent, cf, size, color, transparency)
     local part = Instance.new("Part")
@@ -666,8 +817,12 @@ local function greenScreenShell(width, height, depth)
     }
 end
 
-function UCam.destroyGreenScreen()
+function UCam.destroyGreenScreen(keepMap)
     local G = UCam.GreenScreen
+
+    if not keepMap then
+        UCam.restoreGreenScreenMap()
+    end
 
     if G._followConn then
         pcall(function() G._followConn:Disconnect() end)
@@ -744,8 +899,11 @@ function UCam.pickClearDirection(pivot, preferred)
 end
 
 function UCam.updateGreenScreen()
-    UCam.destroyGreenScreen()
     local G = UCam.GreenScreen
+    -- Al recolocar o cambiar el tamano de una caja ya oculta, el mapa puede
+    -- quedarse oculto: se restaura solo al salir del modo caja o al apagar.
+    local keepMap = G.Enabled and G.BoxMode and G.HideMap ~= false
+    UCam.destroyGreenScreen(keepMap)
     if not G.Enabled then return end
 
     UCam.refreshCharacterRefs()
@@ -786,6 +944,10 @@ function UCam.updateGreenScreen()
         G.Part = G.Parts[1]
         G.Position = base.Position
 
+        if G.HideMap ~= false then
+            UCam.hideGreenScreenMap(base, Vector3.new(width, height, depth))
+        end
+
         if G.Follow then
             G._followPivot = pivot
             G._followConn = UCam.trackConnection(UCam.RunService.Heartbeat:Connect(function()
@@ -814,9 +976,19 @@ function UCam.updateGreenScreen()
                     end
                 end
                 G.Position = followBase.Position
+
+                -- v14.5.1: al caminar, la caja va descubriendo mapa nuevo.
+                -- Se oculta a saltos de 8 st para no recorrer el mapa cada frame.
+                if G.HideMap ~= false
+                    and (not G._hidePivot or (followBase.Position - G._hidePivot).Magnitude >= GREEN_SCREEN_FOLLOW_STEP) then
+                    UCam.hideGreenScreenMap(followBase, Vector3.new(width, height, depth))
+                end
             end), "greenScreenFollow")
         end
     else
+        -- El panel plano no oculta el mapa; si venimos de una caja, se restaura.
+        UCam.restoreGreenScreenMap()
+
         local vertical = UCam.pickClearDirection(pivot, G.Vertical)
         G.Position = pivot
 

@@ -708,11 +708,14 @@ UCam.GreenScreen = {
     BoxMode         = false,  -- v14.4.2: caja habitable (te metes dentro y todo el interior es croma)
     BoxDepth        = 60,     -- v14.4.2: fondo de la caja en studs
     Follow          = true,   -- v14.5: la caja sigue al personaje para no quedarse fuera
+    HideMap         = true,   -- v14.5.1: oculta el mapa dentro de la caja; los jugadores siguen visibles
     Parts           = {},     -- v14.5: paneles del caparazón (1 en panel, 12 en caja)
     Folder          = nil,    -- v14.5: contenedor de los paneles
     _shell          = nil,    -- v14.5: offsets locales para el seguimiento
     _followConn     = nil,
     _followPivot    = nil,
+    _hiddenMap      = nil,    -- v14.5.1: instancias ocultas dentro de la caja -> valores originales
+    _hidePivot      = nil,    -- v14.5.1: última posición donde se ocultó el mapa
     _spawnCache     = nil,
     _spawnCacheAt   = 0,
 }

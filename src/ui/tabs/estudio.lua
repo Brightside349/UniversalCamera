@@ -1,5 +1,5 @@
 -- ============================================================
--- Universal Camera Pro v14.5 · ui/estudio
+-- Universal Camera Pro v14.5.1 · ui/estudio
 -- Pestaña Estudio: pantalla de croma local y mundo blanco.
 --
 -- v14.5: la caja de croma ya se puede habitar de verdad. El runtime
@@ -7,6 +7,7 @@
 -- que el interior se ve del color elegido en todas direcciones. La
 -- interfaz separa Panel y Caja 360°, quita controles duplicados y añade
 -- tamaños rápidos y descripciones para que no haya que adivinar.
+-- v14.5.1: toggle para ocultar el mapa que quede dentro de la caja.
 -- ============================================================
 local UCam = _G.UCam
 
@@ -22,6 +23,7 @@ function UCam.build_estudio(Window)
     end
     G.Parts = G.Parts or {}
     if G.Follow == nil then G.Follow = true end
+    if G.HideMap == nil then G.HideMap = true end
 
     local function applyGreenScreen()
         if G.Enabled then
@@ -124,7 +126,7 @@ function UCam.build_estudio(Window)
             if applyModeVisibility then applyModeVisibility() end
             applyGreenScreen()
             if wantBox then
-                UCam.notify("Estudio", "Caja 360° activa: entra con la cámara para ver el interior.")
+                UCam.notify("Estudio", "Caja 360° activa: entra con la cámara. El mapa de dentro se oculta; los jugadores siguen visibles.")
             else
                 UCam.notify("Estudio", "Panel plano activo: colócalo detrás de tu personaje.")
             end
@@ -299,7 +301,7 @@ function UCam.build_estudio(Window)
     Tab:CreateSection("Caja 360°")
     Tab:CreateParagraph({
         Title = "Habitación de color (solo visual)",
-        Content = "La caja no bloquea el paso: puedes entrar y salir caminando o con la cámara libre. Sirve para grabar chroma, no para construir. Si te mueves, activa Seguir al personaje para no quedarte fuera.",
+        Content = "La caja no bloquea el paso: puedes entrar y salir caminando o con la cámara libre. Sirve para grabar chroma, no para construir. Si te mueves, activa Seguir al personaje para no quedarte fuera. Si hay edificios o props dentro, activa Ocultar el mapa dentro de la caja.",
     })
     depthSlider = Tab:CreateSlider({
         Name = "Fondo de la caja (profundidad)",
@@ -309,6 +311,22 @@ function UCam.build_estudio(Window)
         Callback = function(v)
             G.BoxDepth = v
             if G.BoxMode then applyGreenScreen() end
+        end,
+    })
+    Tab:CreateToggle({
+        Name = "Ocultar el mapa dentro de la caja",
+        Desc = "Quita edificios, columnas y carteles que queden dentro para que el croma salga limpio. Los jugadores siguen visibles y el mapa vuelve al apagar la caja.",
+        CurrentValue = G.HideMap ~= false,
+        Callback = function(v)
+            G.HideMap = v
+            if not G.BoxMode then return end
+            if v then
+                applyGreenScreen()
+                UCam.notify("Estudio", "Mapa oculto dentro de la caja. Los jugadores siguen visibles.")
+            else
+                UCam.restoreGreenScreenMap()
+                UCam.notify("Estudio", "Mapa visible de nuevo dentro de la caja.")
+            end
         end,
     })
     Tab:CreateToggle({

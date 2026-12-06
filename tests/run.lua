@@ -346,6 +346,10 @@ local function newInstance(className)
         props.Material = Enum.Material.Plastic
         props.Shape = Enum.PartType.Block
         props.Position = Vector3.new()
+        props.LocalTransparencyModifier = 0
+    elseif className == "Decal" or className == "Texture" then
+        props.Transparency = 0
+        props.LocalTransparencyModifier = 0
     elseif className == "Humanoid" then
         props.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.Viewer
         props.HealthDisplayType = Enum.HumanoidHealthDisplayType.DisplayWhenDamaged
@@ -2506,6 +2510,61 @@ test("la caja de croma sigue al personaje sin salirse del interior", function()
     G.BoxMode = saved.BoxMode
     G.BoxDepth = saved.BoxDepth
     G.Follow = saved.Follow
+    G.Enabled = saved.Enabled
+end)
+
+test("la caja oculta el mapa de su interior y conserva a los jugadores", function()
+    local G = UCam.GreenScreen
+    local saved = {
+        Enabled = G.Enabled, BoxMode = G.BoxMode, BoxDepth = G.BoxDepth,
+        Follow = G.Follow, HideMap = G.HideMap,
+    }
+    local root = localCharacter:FindFirstChild("HumanoidRootPart")
+    local start = root.CFrame
+    root.CFrame = CFrame.new(0, 5, 0)
+
+    local building = newInstance("Part")
+    building.Name = "EdificioDentro"
+    building.Size = Vector3.new(8, 10, 8)
+    building.CFrame = CFrame.new(0, 10, 0)
+    building.Parent = workspace
+
+    local sign = newInstance("Decal")
+    sign.Name = "Cartel"
+    sign.Parent = building
+
+    local farAway = newInstance("Part")
+    farAway.Name = "EdificioFuera"
+    farAway.Size = Vector3.new(8, 10, 8)
+    farAway.CFrame = CFrame.new(400, 10, 400)
+    farAway.Parent = workspace
+
+    G.Enabled = true
+    G.BoxMode = true
+    G.BoxDepth = 80
+    G.Follow = false
+    G.HideMap = true
+    UCam.updateGreenScreen()
+
+    eq(building.LocalTransparencyModifier, 1, "el edificio de dentro se oculta")
+    eq(sign.LocalTransparencyModifier, 1, "el cartel de dentro se oculta")
+    eq(farAway.LocalTransparencyModifier, 0, "lo que queda fuera no se toca")
+    eq(root.LocalTransparencyModifier, 0, "el jugador local sigue visible")
+    eq(otherCharacter:FindFirstChild("HumanoidRootPart").LocalTransparencyModifier, 0,
+        "los demas jugadores siguen visibles")
+
+    G.Enabled = false
+    UCam.destroyGreenScreen()
+    eq(building.LocalTransparencyModifier, 0, "el edificio vuelve al apagar")
+    eq(sign.LocalTransparencyModifier, 0, "el cartel vuelve al apagar")
+
+    building:Destroy()
+    farAway:Destroy()
+    root.CFrame = start
+    G.BoxMode = saved.BoxMode
+    G.BoxDepth = saved.BoxDepth
+    G.Follow = saved.Follow
+    G.HideMap = saved.HideMap
     G.Enabled = saved.Enabled
 end)
 
