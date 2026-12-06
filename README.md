@@ -690,7 +690,30 @@ para filmar tomas de camara.
   `CFrame.Angles`.
 - El Loader apunta al tag `v14.4.2`.
 
-> Version estable: `v14.4.2`.
+### v14.5.0
+
+- **La caja de croma ya se puede habitar de verdad**. El modo caja anterior era
+  un único `Part` sólido: Roblox solo dibuja las caras frontales, así que al
+  entrar con la cámara se veía el mapa (estabas mirando el reverso de las
+  caras). Ahora la caja se arma con **12 paneles finos**: 6 paredes y cada una
+  con una cara hacia adentro y otra hacia afuera. El interior se ve del color
+  elegido en todas direcciones, **incluidos piso y techo**, y el exterior
+  también sigue siendo croma.
+- **Seguir al personaje** (nuevo, activado por defecto): la caja se mueve
+  contigo para que no te quedes fuera al caminar. Se puede apagar para grabar
+  una zona fija.
+- **Interfaz de Estudio más clara**: selector **Panel plano / Caja 360°**, sin
+  el toggle y el slider de fondo duplicados; **Aplicar tamaño rápido** con
+  presets (Pequeña, Mediana, Grande, Muy grande, 9:16 y 1:1); Ancho y Alto
+  hasta 500/300 st con descripciones; Fondo separado y explicado; la
+  transparencia ya no se llama "opacidad" al revés; y un botón **¿No ves la
+  pantalla?** con las comprobaciones básicas.
+- Pruebas: la prueba de la caja ahora comprueba las 12 caras (6 hacia adentro
+  y 6 hacia afuera, en los tres ejes) y se añadió una prueba del seguimiento
+  (46 en total).
+- El Loader apunta al tag `v14.5.0`.
+
+> Version estable: `v14.5.0`.
 >
 > Novedades v11: pestaña 🪑 Props (spawn por ID, mover con cámara, rotar,
 > escalar, snap al suelo, colisión y persistencia), eliminación de opciones
@@ -700,7 +723,7 @@ para filmar tomas de camara.
 
 Pega el contenido de `Loader.lua` en el entorno de ejecucion. El Loader
 descarga las partes de `src/` desde GitHub raw y usa jsDelivr como fallback.
-La version publicada apunta al tag `v14.4.2`.
+La version publicada apunta al tag `v14.5.0`.
 
 Para probar una rama de desarrollo, cambia temporalmente:
 
@@ -711,7 +734,7 @@ local VERSION = "main"
 Para una ejecucion reproducible, conserva un tag:
 
 ```lua
-local VERSION = "v14.4.2"
+local VERSION = "v14.5.0"
 ```
 
 ## Interfaz (v13)

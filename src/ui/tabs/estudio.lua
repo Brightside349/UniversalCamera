@@ -1,17 +1,18 @@
 -- ============================================================
--- Universal Camera Pro v14.4 · ui/estudio
+-- Universal Camera Pro v14.5 · ui/estudio
 -- Pestaña Estudio: pantalla de croma local y mundo blanco.
 --
--- v12.5: se unificó el croma (color, tamaño, posición y acciones),
--- se agregó rotación y ajuste automático al encuadre de la cámara.
--- v14.4: mundo blanco (siluetas) — mapa blanco y personajes negros,
--- con marcado por clic de lo que debe seguir viéndose. El runtime vive
--- en visuals/26_whiteworld.lua.
+-- v14.5: la caja de croma ya se puede habitar de verdad. El runtime
+-- construye un caparazón de paneles hacia adentro y hacia afuera, así
+-- que el interior se ve del color elegido en todas direcciones. La
+-- interfaz separa Panel y Caja 360°, quita controles duplicados y añade
+-- tamaños rápidos y descripciones para que no haya que adivinar.
 -- ============================================================
 local UCam = _G.UCam
 
 function UCam.build_estudio(Window)
-    local Tab = Window:CreateTab("🟩 Estudio", "tv")
+    local TAB_NAME = "🟩 Estudio"
+    local Tab = Window:CreateTab(TAB_NAME, "tv")
     local G = UCam.GreenScreen
 
     -- v12.5: normaliza el grosor de configuraciones antiguas (60st).
@@ -19,25 +20,120 @@ function UCam.build_estudio(Window)
         G.Size = Vector3.new(G.Size.X, G.Size.Y, 1)
         if G.Enabled then pcall(UCam.updateGreenScreen) end
     end
+    G.Parts = G.Parts or {}
+    if G.Follow == nil then G.Follow = true end
 
+    local function applyGreenScreen()
+        if G.Enabled then
+            pcall(UCam.updateGreenScreen)
+        end
+    end
+
+    -- ------------------------------------------------------------
+    -- ESTADO DE LOS CONTROLES DE TAMAÑO
+    -- Se declaran antes para que los presets puedan mover los sliders.
+    -- ------------------------------------------------------------
+    local widthSlider, heightSlider, depthSlider
+    local sizePresetDropdown
+    local enabledToggle
+    local deletingScreen = false
+
+    local sizePresets = {
+        ["Pequeña · 30 × 20"]  = { 30, 20 },
+        ["Mediana · 60 × 40"]  = { 60, 40 },
+        ["Grande · 120 × 80"]  = { 120, 80 },
+        ["Muy grande · 240 × 160"] = { 240, 160 },
+        ["Vertical 9:16 · 45 × 80"] = { 45, 80 },
+        ["Cuadrada 1:1 · 80 × 80"]  = { 80, 80 },
+    }
+    local sizeOptions = {
+        "Pequeña · 30 × 20",
+        "Mediana · 60 × 40",
+        "Grande · 120 × 80",
+        "Muy grande · 240 × 160",
+        "Vertical 9:16 · 45 × 80",
+        "Cuadrada 1:1 · 80 × 80",
+        "Personalizado",
+    }
+
+    local function sizePresetName(width, height)
+        for name, preset in pairs(sizePresets) do
+            if math.abs(preset[1] - width) < 0.5 and math.abs(preset[2] - height) < 0.5 then
+                return name
+            end
+        end
+        return "Personalizado"
+    end
+
+    local function setSizeControls(width, height)
+        if widthSlider and widthSlider.CurrentValue ~= width then widthSlider:Set(width) end
+        if heightSlider and heightSlider.CurrentValue ~= height then heightSlider:Set(height) end
+    end
+
+    -- Al mover un slider a mano el tamaño deja de coincidir con el preset.
+    local function markCustomSize()
+        if sizePresetDropdown and sizePresetDropdown.CurrentOption ~= "Personalizado" then
+            sizePresetDropdown:Set("Personalizado")
+        end
+    end
+
+    local function sizeText(width, height)
+        return ("%d × %d st"):format(math.floor(width + 0.5), math.floor(height + 0.5))
+    end
+
+    -- ============================================================
+    -- PANTALLA DE CROMA
+    -- ============================================================
     Tab:CreateSection("Pantalla de croma")
     Tab:CreateParagraph({
-        Title = "Fondo uniforme para grabar",
-        Content = "Crea un panel sólido detrás de tu personaje para hacer chroma key en edición, o activa el Modo caja para rodearte y grabar dentro del color. Solo lo ves tú y nunca se envía al servidor.",
+        Title = "Cómo se usa (4 pasos)",
+        Content = "1) Activa la pantalla. 2) Elige Panel o Caja 360°. 3) Ajusta Ancho y Alto con los sliders o con Aplicar tamaño rápido. 4) En Caja 360°, entra con la cámara: paredes, piso y techo se ven del color elegido. Solo lo ves tú.",
     })
-    Tab:CreateToggle({
+
+    enabledToggle = Tab:CreateToggle({
         Name = "Activar pantalla",
         CurrentValue = G.Enabled,
         Callback = function(v)
+            if deletingScreen then return end
             G.Enabled = v
-            UCam.updateGreenScreen()
-            UCam.notify("Estudio", v and "Pantalla creada." or "Pantalla eliminada.")
+            if v then
+                UCam.updateGreenScreen()
+                UCam.notify("Estudio", "Pantalla creada. Ajusta el tamaño en la sección Tamaño.")
+            else
+                UCam.destroyGreenScreen()
+                UCam.notify("Estudio", "Pantalla eliminada.")
+            end
         end,
     })
 
-    -- ------------------------------------------------------------
+    local PANEL_MODE = "Panel plano (detrás)"
+    local BOX_MODE   = "Caja 360° (te rodea)"
+    local applyModeVisibility
+
+    Tab:CreateDropdown({
+        Name = "Modo de pantalla",
+        Desc = "Panel: una pared plana para chroma. Caja 360°: una habitación de color que te rodea por completo.",
+        Options = { PANEL_MODE, BOX_MODE },
+        CurrentOption = { G.BoxMode and BOX_MODE or PANEL_MODE },
+        MultipleOptions = false,
+        Callback = function(o)
+            local v = UCam.resolveDropdownValue(o)
+            local wantBox = (v == BOX_MODE)
+            if wantBox == G.BoxMode then return end
+            G.BoxMode = wantBox
+            if applyModeVisibility then applyModeVisibility() end
+            applyGreenScreen()
+            if wantBox then
+                UCam.notify("Estudio", "Caja 360° activa: entra con la cámara para ver el interior.")
+            else
+                UCam.notify("Estudio", "Panel plano activo: colócalo detrás de tu personaje.")
+            end
+        end,
+    })
+
+    -- ============================================================
     -- COLOR
-    -- ------------------------------------------------------------
+    -- ============================================================
     Tab:CreateSection("Color")
     local colorPresets = {
         ["Verde croma"]    = Color3.fromRGB(0, 255, 0),
@@ -46,89 +142,136 @@ function UCam.build_estudio(Window)
         ["Negro estudio"]  = Color3.fromRGB(0, 0, 0),
         ["Gris neutro"]    = Color3.fromRGB(128, 128, 128),
     }
-    Tab:CreateDropdown({
-        Name = "Preajuste",
+    local colorPresetDropdown, colorPicker
+
+    local function colorPresetName(color)
+        for name, preset in pairs(colorPresets) do
+            -- Tolerancia por si el ColorPicker redondea los componentes.
+            if math.abs(preset.R - color.R) < 0.01
+                and math.abs(preset.G - color.G) < 0.01
+                and math.abs(preset.B - color.B) < 0.01 then
+                return name
+            end
+        end
+        return "Personalizado"
+    end
+
+    local function setColorControls(color, presetName)
+        if colorPicker and colorPicker.Color ~= color then
+            colorPicker:Set(color)
+        end
+        if colorPresetDropdown and colorPresetDropdown.CurrentOption ~= presetName then
+            colorPresetDropdown:Set(presetName)
+        end
+    end
+
+    colorPresetDropdown = Tab:CreateDropdown({
+        Name = "Color rápido",
+        Desc = "Verde croma es el estándar. Azul funciona mejor si llevas ropa verde.",
         Options = { "Verde croma", "Azul croma", "Blanco estudio", "Negro estudio", "Gris neutro", "Personalizado" },
-        CurrentOption = { "Verde croma" },
+        CurrentOption = { colorPresetName(G.Color) },
         MultipleOptions = false,
         Callback = function(o)
             local v = UCam.resolveDropdownValue(o)
             local color = v and colorPresets[v]
-            if color then
-                G.Color = color
-                if G.Enabled then UCam.updateGreenScreen() end
-                UCam.notify("Estudio", "Color: " .. v)
-            end
+            if not color then return end
+            G.Color = color
+            setColorControls(color, v)
+            applyGreenScreen()
+            UCam.notify("Estudio", "Color: " .. v)
         end,
     })
-    Tab:CreateColorPicker({
-        Name = "Color de la pantalla",
+    colorPicker = Tab:CreateColorPicker({
+        Name = "Color personalizado",
+        Desc = "Elige cualquier color para el fondo del croma.",
         Color = G.Color,
         Callback = function(c)
             G.Color = c
-            if G.Enabled then UCam.updateGreenScreen() end
+            if colorPresetDropdown then
+                local preset = colorPresetName(c)
+                if colorPresetDropdown.CurrentOption ~= preset then
+                    colorPresetDropdown:Set(preset)
+                end
+            end
+            applyGreenScreen()
         end,
     })
     Tab:CreateButton({
-        Name = "Usar el color del cielo",
+        Name = "🎨 Usar el color de la luz ambiental",
+        Desc = "Toma el color del ambiente del mapa para que el fondo combine con la escena.",
         Callback = function()
             G.Color = UCam.Lighting.OutdoorAmbient
-            if G.Enabled then UCam.updateGreenScreen() end
+            setColorControls(G.Color, colorPresetName(G.Color))
+            applyGreenScreen()
             UCam.notify("Estudio", "Color tomado de la luz ambiental del juego.")
         end,
     })
-
-    -- ------------------------------------------------------------
-    -- TAMAÑO
-    -- ------------------------------------------------------------
-    Tab:CreateSection("Tamaño")
     Tab:CreateSlider({
-        Name = "Ancho", Range = { 10, 300 }, Increment = 5, Suffix = "st",
-        CurrentValue = G.Size.X,
-        Callback = function(v)
-            -- v12.5: el panel siempre es fino; el grosor viejo (60st) se
-            -- veía como un bloque desde los lados.
-            G.Size = Vector3.new(v, G.Size.Y, 1)
-            if G.Enabled then UCam.updateGreenScreen() end
-        end,
-    })
-    Tab:CreateSlider({
-        Name = "Alto", Range = { 5, 200 }, Increment = 5, Suffix = "st",
-        CurrentValue = G.Size.Y,
-        Callback = function(v)
-            G.Size = Vector3.new(G.Size.X, v, 1)
-            if G.Enabled then UCam.updateGreenScreen() end
-        end,
-    })
-    Tab:CreateToggle({
-        Name = "Modo caja (meterse adentro)",
-        Desc = "Convierte la pantalla en una caja centrada en tu personaje: al entrar, el interior se ve del color croma en todas direcciones (Ancho y Alto mandan, Fondo da la profundidad).",
-        CurrentValue = G.BoxMode,
-        Callback = function(v)
-            G.BoxMode = v
-            if G.Enabled then UCam.updateGreenScreen() end
-        end,
-    })
-    Tab:CreateSlider({
-        Name = "Fondo de la caja", Range = { 10, 300 }, Increment = 5, Suffix = "st",
-        CurrentValue = G.BoxDepth or 60,
-        Callback = function(v)
-            G.BoxDepth = v
-            if G.Enabled and G.BoxMode then UCam.updateGreenScreen() end
-        end,
-    })
-    Tab:CreateSlider({
-        Name = "Opacidad (0 = sólido)", Range = { 0, 0.95 }, Increment = 0.05,
+        Name = "Transparencia (0 = sólido)",
+        Desc = "0 deja el color sólido. Súbelo si quieres ver el mapa a través del croma.",
+        Range = { 0, 0.95 }, Increment = 0.05,
         CurrentValue = G.Transparency,
         Callback = function(v)
             G.Transparency = v
-            if G.Enabled and G.Part then
-                pcall(function() G.Part.Transparency = v end)
+            if G.Enabled then
+                for _, part in ipairs(G.Parts or {}) do
+                    pcall(function() part.Transparency = v end)
+                end
             end
+        end,
+    })
+
+    -- ============================================================
+    -- TAMAÑO
+    -- ============================================================
+    Tab:CreateSection("Tamaño")
+    Tab:CreateParagraph({
+        Title = "Ancho y Alto en studs",
+        Content = "Usa Aplicar tamaño rápido para empezar y afina con los sliders. Ancho es de lado a lado; Alto es de arriba a abajo. En la caja, Fondo es la profundidad (cuánto entra hacia atrás).",
+    })
+
+    sizePresetDropdown = Tab:CreateDropdown({
+        Name = "Aplicar tamaño rápido",
+        Desc = "Elige un tamaño para aplicarlo al instante. Después puedes afinarlo con los sliders.",
+        Options = sizeOptions,
+        CurrentOption = { sizePresetName(G.Size.X, G.Size.Y) },
+        MultipleOptions = false,
+        Callback = function(o)
+            local v = UCam.resolveDropdownValue(o)
+            local preset = v and sizePresets[v]
+            if not preset then return end
+            G.Size = Vector3.new(preset[1], preset[2], 1)
+            setSizeControls(preset[1], preset[2])
+            applyGreenScreen()
+            UCam.notify("Estudio", "Tamaño: " .. sizeText(preset[1], preset[2]))
+        end,
+    })
+
+    widthSlider = Tab:CreateSlider({
+        Name = "Ancho (horizontal)",
+        Desc = "De lado a lado. 60 st equivale a unos 4 personajes parados juntos.",
+        Range = { 10, 500 }, Increment = 5, Suffix = "st",
+        CurrentValue = G.Size.X,
+        Callback = function(v)
+            G.Size = Vector3.new(v, G.Size.Y, 1)
+            markCustomSize()
+            applyGreenScreen()
+        end,
+    })
+    heightSlider = Tab:CreateSlider({
+        Name = "Alto (vertical)",
+        Desc = "De arriba a abajo. Súbelo si la cámara enfoca el cuerpo completo.",
+        Range = { 10, 300 }, Increment = 5, Suffix = "st",
+        CurrentValue = G.Size.Y,
+        Callback = function(v)
+            G.Size = Vector3.new(G.Size.X, v, 1)
+            markCustomSize()
+            applyGreenScreen()
         end,
     })
     Tab:CreateButton({
         Name = "📐 Ajustar al encuadre de la cámara",
+        Desc = "Calcula Ancho y Alto para que la pantalla cubra lo que ve la cámara.",
         Callback = function()
             local cam = workspace.CurrentCamera
             if not cam then return end
@@ -137,82 +280,149 @@ function UCam.build_estudio(Window)
             local aspect = cam.ViewportSize.X / math.max(cam.ViewportSize.Y, 1)
             local height = 2 * dist * math.tan(halfV) * 1.25
             local width = height * aspect * 1.25
-            G.Size = Vector3.new(UCam.clamp(width, 10, 300), UCam.clamp(height, 5, 200), 1)
+            local w = UCam.clamp(width, 10, 500)
+            local h = UCam.clamp(height, 10, 300)
+            G.Size = Vector3.new(w, h, 1)
             G.AutoFit = true
-            if G.Enabled then UCam.updateGreenScreen() end
-            UCam.notify("Estudio", "Pantalla ajustada al encuadre.")
+            setSizeControls(w, h)
+            markCustomSize()
+            applyGreenScreen()
+            UCam.notify("Estudio", "Pantalla ajustada: " .. sizeText(w, h))
         end,
     })
 
-    -- ------------------------------------------------------------
-    -- POSICIÓN
-    -- ------------------------------------------------------------
-    Tab:CreateSection("Posición")
+    -- ============================================================
+    -- AJUSTES DE LA CAJA 360° (solo visibles en modo caja)
+    -- ============================================================
+    local boxGroup = UCam.createUIGroup(TAB_NAME)
+    boxGroup.begin()
+    Tab:CreateSection("Caja 360°")
+    Tab:CreateParagraph({
+        Title = "Habitación de color (solo visual)",
+        Content = "La caja no bloquea el paso: puedes entrar y salir caminando o con la cámara libre. Sirve para grabar chroma, no para construir. Si te mueves, activa Seguir al personaje para no quedarte fuera.",
+    })
+    depthSlider = Tab:CreateSlider({
+        Name = "Fondo de la caja (profundidad)",
+        Desc = "Cuánto entra la caja hacia adelante y hacia atrás. 60 st es una habitación amplia para la cámara.",
+        Range = { 20, 300 }, Increment = 5, Suffix = "st",
+        CurrentValue = G.BoxDepth or 60,
+        Callback = function(v)
+            G.BoxDepth = v
+            if G.BoxMode then applyGreenScreen() end
+        end,
+    })
+    Tab:CreateToggle({
+        Name = "Seguir al personaje",
+        Desc = "La caja se mueve contigo para que no te quedes fuera al caminar. Apágalo para grabar una zona fija.",
+        CurrentValue = G.Follow ~= false,
+        Callback = function(v)
+            G.Follow = v
+            if G.BoxMode then applyGreenScreen() end
+        end,
+    })
+    boxGroup.finish()
+
+    -- ============================================================
+    -- POSICIÓN DEL PANEL (solo visible en modo panel)
+    -- ============================================================
+    local panelGroup = UCam.createUIGroup(TAB_NAME)
+    panelGroup.begin()
+    Tab:CreateSection("Posición del panel")
     Tab:CreateDropdown({
         Name = "Colocación",
+        Desc = "Dónde queda el panel respecto a tu personaje. Detrás es lo normal para chroma.",
         Options = G.VerticalModes,
         CurrentOption = { G.Vertical },
         MultipleOptions = false,
         Callback = function(o)
             local v = UCam.resolveDropdownValue(o) or "Detras"
             G.Vertical = v
-            if G.Enabled then UCam.updateGreenScreen() end
+            applyGreenScreen()
         end,
     })
     Tab:CreateSlider({
-        Name = "Distancia horizontal", Range = { 4, 80 }, Increment = 1, Suffix = "st",
+        Name = "Distancia al panel",
+        Desc = "Separación entre el panel y tu personaje. Solo se usa con Detrás o Enfrente.",
+        Range = { 4, 120 }, Increment = 1, Suffix = "st",
         CurrentValue = G.Distance,
         Callback = function(v)
             G.Distance = v
-            if G.Enabled then UCam.updateGreenScreen() end
+            applyGreenScreen()
         end,
     })
     Tab:CreateSlider({
-        Name = "Separación vertical", Range = { 2, 80 }, Increment = 1, Suffix = "st",
+        Name = "Altura extra (Arriba/Abajo)",
+        Desc = "Cuánto se separa el panel cuando eliges Arriba o Abajo.",
+        Range = { 2, 120 }, Increment = 1, Suffix = "st",
         CurrentValue = G.VerticalOffset,
         Callback = function(v)
             G.VerticalOffset = v
-            if G.Enabled then UCam.updateGreenScreen() end
+            applyGreenScreen()
         end,
     })
     Tab:CreateSlider({
-        Name = "Rotación", Range = { -180, 180 }, Increment = 5, Suffix = "°",
+        Name = "Rotación del panel",
+        Desc = "Gíralo para que encuadre con la cámara. 0° = de frente.",
+        Range = { -180, 180 }, Increment = 5, Suffix = "°",
         CurrentValue = G.Rotation or 0,
         Callback = function(v)
             G.Rotation = v
-            if G.Enabled then UCam.updateGreenScreen() end
+            applyGreenScreen()
         end,
     })
     Tab:CreateToggle({
         Name = "Evitar puntos de spawn",
+        Desc = "Si el panel tapa un spawn, se mueve a otra colocación.",
         CurrentValue = G.AvoidSpawns,
         Callback = function(v)
             G.AvoidSpawns = v
             G._spawnCache = nil
-            if G.Enabled then UCam.updateGreenScreen() end
+            applyGreenScreen()
         end,
     })
+    panelGroup.finish()
 
-    -- ------------------------------------------------------------
+    applyModeVisibility = function()
+        if boxGroup then boxGroup.setVisible(G.BoxMode == true) end
+        if panelGroup then panelGroup.setVisible(G.BoxMode ~= true) end
+    end
+    applyModeVisibility()
+
+    -- ============================================================
     -- ACCIONES
-    -- ------------------------------------------------------------
+    -- ============================================================
     Tab:CreateSection("Acciones")
     Tab:CreateButton({
         Name = "🔄 Recentrar en el personaje",
+        Desc = "Vuelve a colocar la pantalla o la caja alrededor de tu personaje.",
         Callback = function()
             if not G.Enabled then
                 UCam.notify("Estudio", "Activa la pantalla primero.")
                 return
             end
             UCam.updateGreenScreen()
-            UCam.notify("Estudio", "Pantalla recolocada.")
+            UCam.notify("Estudio", G.BoxMode and "Caja recolocada." or "Panel recolocado.")
+        end,
+    })
+    Tab:CreateButton({
+        Name = "❓ ¿No ves la pantalla?",
+        Desc = "Muestra una explicación rápida de los motivos más comunes.",
+        Callback = function()
+            UCam.notify("Estudio",
+                "Revisa: 1) 'Activar pantalla' encendido. 2) En Caja 360°, la cámara debe estar DENTRO. 3) Si es muy pequeña, sube Ancho y Alto. 4) La transparencia debe estar en 0.",
+                8, { important = true })
         end,
     })
     Tab:CreateButton({
         Name = "🗑 Eliminar pantalla",
         Callback = function()
+            deletingScreen = true
             G.Enabled = false
             UCam.destroyGreenScreen()
+            if enabledToggle and enabledToggle.CurrentValue ~= false then
+                enabledToggle:Set(false)
+            end
+            deletingScreen = false
             UCam.notify("Estudio", "Pantalla eliminada.")
         end,
     })

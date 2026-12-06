@@ -2411,29 +2411,101 @@ end)
 -- ============================================================
 print("\n== Mundo blanco ==")
 
-test("la pantalla de croma en modo caja rodea al personaje", function()
+test("la pantalla de croma en modo caja rodea al personaje por dentro y por fuera", function()
     local G = UCam.GreenScreen
-    local saved = { Enabled = G.Enabled, BoxMode = G.BoxMode, BoxDepth = G.BoxDepth }
+    local saved = { Enabled = G.Enabled, BoxMode = G.BoxMode, BoxDepth = G.BoxDepth, Follow = G.Follow }
     G.Enabled = true
     G.BoxMode = true
     G.BoxDepth = 80
+    G.Follow = false
     UCam.updateGreenScreen()
-    local part = G.Part
-    truthy(part, "la pantalla existe")
-    near(part.Size.Z, 80, 1e-6, "la caja tiene fondo")
-    near(part.Size.X, G.Size.X, 1e-6, "y usa el ancho configurado")
-    eq(part.Material, Enum.Material.Neon, "croma plano")
-    eq(part.CanCollide, false, "no bloquea al caminar dentro")
-    eq(part.CanQuery, false, "no estorba al marcar estructuras")
+
+    truthy(G.Folder, "la caja tiene contenedor")
+    eq(G.Folder.Name, "UCam_GreenScreen", "nombre del contenedor")
+    eq(G.Folder.Parent, workspace, "vive en el workspace")
+    eq(#G.Parts, 12, "6 paredes con cara interior y exterior")
+    truthy(G.Part ~= nil, "hay una parte principal")
+
+    local center = G.Position
+    local inward, outward = 0, 0
+    local axes = { x = 0, y = 0, z = 0 }
+    for _, part in ipairs(G.Parts) do
+        eq(part.ClassName, "Part", "panel de croma")
+        eq(part.Material, Enum.Material.Neon, "croma plano")
+        eq(part.Color, G.Color, "usa el color configurado")
+        eq(part.Transparency, G.Transparency, "usa la transparencia configurada")
+        eq(part.CanCollide, false, "no bloquea al caminar dentro")
+        eq(part.CanQuery, false, "no estorba al marcar estructuras")
+        eq(part.CanTouch, false, "no dispara toques")
+        eq(part.CastShadow, false, "no proyecta sombra")
+        eq(part.Anchored, true, "queda fija")
+        eq(part.Parent, G.Folder, "cuelga del contenedor")
+
+        -- La clave del arreglo: un Part solo dibuja su cara frontal. Debe
+        -- haber 6 paneles mirando al centro (interior) y 6 al revés.
+        local toCenter = (center - part.Position).Unit
+        local dot = part.CFrame.LookVector:Dot(toCenter)
+        if dot > 0.99 then
+            inward = inward + 1
+        elseif dot < -0.99 then
+            outward = outward + 1
+        end
+
+        local look = part.CFrame.LookVector
+        if math.abs(look.X) > 0.99 then axes.x = axes.x + 1
+        elseif math.abs(look.Y) > 0.99 then axes.y = axes.y + 1
+        elseif math.abs(look.Z) > 0.99 then axes.z = axes.z + 1 end
+    end
+    eq(inward, 6, "6 caras miran hacia adentro (interior visible)")
+    eq(outward, 6, "6 caras miran hacia afuera (exterior visible)")
+    eq(axes.x, 4, "paredes izquierda y derecha, por ambos lados")
+    eq(axes.y, 4, "piso y techo, por ambos lados")
+    eq(axes.z, 4, "pared de adelante y de atrás, por ambos lados")
 
     G.BoxMode = false
     UCam.updateGreenScreen()
-    near(G.Part.Size.Z, 1, 1e-6, "sin modo caja vuelve el panel fino")
+    eq(#G.Parts, 1, "sin modo caja vuelve el panel fino")
+    near(G.Part.Size.Z, 1, 1e-6, "el panel mide 1 st de grosor")
 
     G.Enabled = false
     UCam.destroyGreenScreen()
+    eq(#G.Parts, 0, "al destruir no quedan paneles")
+    eq(G.Part, nil, "sin parte principal")
+    eq(G.Folder, nil, "sin contenedor")
     G.BoxMode = saved.BoxMode
     G.BoxDepth = saved.BoxDepth
+    G.Follow = saved.Follow
+    G.Enabled = saved.Enabled
+end)
+
+test("la caja de croma sigue al personaje sin salirse del interior", function()
+    local G = UCam.GreenScreen
+    local saved = { Enabled = G.Enabled, BoxMode = G.BoxMode, BoxDepth = G.BoxDepth, Follow = G.Follow }
+    local root = localCharacter:FindFirstChild("HumanoidRootPart")
+    local start = root.CFrame
+    root.CFrame = CFrame.new(0, 5, 0)
+
+    G.Enabled = true
+    G.BoxMode = true
+    G.BoxDepth = 60
+    G.Follow = true
+    UCam.updateGreenScreen()
+
+    local before = G.Position
+    root.CFrame = CFrame.new(12, 5, -8)
+    fireHeartbeat(0.05)
+
+    truthy(G._followPivot ~= nil, "el seguimiento está activo")
+    near(G.Position.X, before.X + 12, 1e-6, "la caja acompaña en X")
+    near(G.Position.Z, before.Z - 8, 1e-6, "la caja acompaña en Z")
+
+    G.Enabled = false
+    UCam.destroyGreenScreen()
+    eq(G._followConn, nil, "el seguimiento se corta al destruir")
+    root.CFrame = start
+    G.BoxMode = saved.BoxMode
+    G.BoxDepth = saved.BoxDepth
+    G.Follow = saved.Follow
     G.Enabled = saved.Enabled
 end)
 

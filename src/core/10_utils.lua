@@ -617,12 +617,80 @@ end
 
 -- ============================================================
 -- PANTALLA VERDE / CHROMA
+-- v14.5: la caja ya se puede habitar de verdad. Un Part de Roblox solo
+-- dibuja su cara frontal: si te metes dentro de un cubo sólido, ves el
+-- mapa porque estás mirando el reverso de las caras. Por eso la caja se
+-- arma con 6 paredes y cada una lleva DOS paneles finos, uno mirando
+-- hacia adentro y otro hacia afuera. Así el croma cubre el interior y el
+-- exterior sin depender de caras de doble lado (que un Part no tiene).
 -- ============================================================
+local GREEN_SCREEN_NAME = "UCam_GreenScreen"
+local GREEN_SCREEN_THICKNESS = 1
+
+local function newGreenScreenPart(parent, cf, size, color, transparency)
+    local part = Instance.new("Part")
+    part.Name         = GREEN_SCREEN_NAME
+    part.Anchored     = true
+    part.CanCollide   = false
+    part.CanQuery     = false
+    part.CanTouch     = false
+    part.Massless     = true
+    part.CastShadow   = false
+    part.CFrame       = cf
+    part.Size         = size
+    part.Color        = color
+    part.Material     = Enum.Material.Neon
+    part.Transparency = transparency
+    part.Parent       = parent
+    return part
+end
+
+--- Offsets locales de las 6 paredes. Cada una se dibuja dos veces:
+--- una con su cara frontal hacia adentro y otra girada 180° (hacia afuera).
+local function greenScreenShell(width, height, depth)
+    local t = GREEN_SCREEN_THICKNESS
+    local halfW, halfH, halfD = width / 2, height / 2, depth / 2
+    return {
+        -- Pared de atrás (+Z)
+        { offset = CFrame.new(0, 0, halfD + t / 2), size = Vector3.new(width + 2 * t, height + 2 * t, t) },
+        -- Pared de adelante (-Z)
+        { offset = CFrame.new(0, 0, -halfD - t / 2) * CFrame.Angles(0, math.pi, 0), size = Vector3.new(width + 2 * t, height + 2 * t, t) },
+        -- Pared derecha (+X)
+        { offset = CFrame.new(halfW + t / 2, 0, 0) * CFrame.Angles(0, math.pi / 2, 0), size = Vector3.new(depth + 2 * t, height + 2 * t, t) },
+        -- Pared izquierda (-X)
+        { offset = CFrame.new(-halfW - t / 2, 0, 0) * CFrame.Angles(0, -math.pi / 2, 0), size = Vector3.new(depth + 2 * t, height + 2 * t, t) },
+        -- Techo (+Y)
+        { offset = CFrame.new(0, halfH + t / 2, 0) * CFrame.Angles(-math.pi / 2, 0, 0), size = Vector3.new(width + 2 * t, depth + 2 * t, t) },
+        -- Piso (-Y)
+        { offset = CFrame.new(0, -halfH - t / 2, 0) * CFrame.Angles(math.pi / 2, 0, 0), size = Vector3.new(width + 2 * t, depth + 2 * t, t) },
+    }
+end
+
 function UCam.destroyGreenScreen()
-    if UCam.GreenScreen.Part then
-        pcall(function() UCam.GreenScreen.Part:Destroy() end)
-        UCam.GreenScreen.Part = nil
+    local G = UCam.GreenScreen
+
+    if G._followConn then
+        pcall(function() G._followConn:Disconnect() end)
+        if UCam.untrackConnection then pcall(UCam.untrackConnection, G._followConn) end
+        G._followConn = nil
     end
+
+    -- La carpeta se lleva los 12 paneles de la caja; el Part suelto cubre
+    -- configuraciones viejas y el modo panel.
+    local oldPart = G.Part
+    local folder = G.Folder
+    if folder then
+        pcall(function() folder:Destroy() end)
+    end
+    G.Folder = nil
+    if oldPart and oldPart.Parent ~= nil then
+        pcall(function() oldPart:Destroy() end)
+    end
+
+    G.Part    = nil
+    G.Parts   = {}
+    G._shell  = nil
+    G._followPivot = nil
 end
 
 function UCam.getActiveSpawnPositions()
@@ -682,16 +750,72 @@ function UCam.updateGreenScreen()
 
     UCam.refreshCharacterRefs()
     local pivot = UCam.rootPart and UCam.rootPart.Position or Vector3.new(0, 0, 0)
-
     local rot = math.rad(G.Rotation or 0)
-    local size, cf
+
+    local folder = Instance.new("Folder")
+    folder.Name = GREEN_SCREEN_NAME
+    folder.Parent = workspace
+    G.Folder = folder
+    G.Parts = {}
+
+    local function addPart(cf, size)
+        local part = newGreenScreenPart(folder, cf, size, G.Color, G.Transparency)
+        table.insert(G.Parts, part)
+        return part
+    end
+
     if G.BoxMode then
-        -- v14.4.2: caja habitable centrada en tu personaje. Las caras de un
-        -- Part se ven por ambos lados, asi que al entrar el interior sigue
-        -- siendo croma solido en todas direcciones (techo incluido).
-        size = Vector3.new(G.Size.X, G.Size.Y, math.max(G.BoxDepth or 60, 4))
-        cf = CFrame.new(pivot + Vector3.new(0, size.Y / 2 - 3, 0)) * CFrame.Angles(0, rot, 0)
-        G.Position = pivot
+        -- v14.5: caja 360°. El piso queda a la altura de los pies (el root
+        -- del personaje está unos 3 st por encima del suelo) con 0.02 st de
+        -- margen para no pelear con el piso del mapa.
+        local width = math.max(tonumber(G.Size.X) or 60, 1)
+        local height = math.max(tonumber(G.Size.Y) or 40, 1)
+        local depth = math.max(tonumber(G.BoxDepth) or 60, 1)
+        local base = CFrame.new(pivot + Vector3.new(0, height / 2 - 2.98, 0)) * CFrame.Angles(0, rot, 0)
+
+        G._shell = {}
+        for _, wall in ipairs(greenScreenShell(width, height, depth)) do
+            local inwardCF = base * wall.offset
+            addPart(inwardCF, wall.size)
+            table.insert(G._shell, { offset = wall.offset, flip = false })
+
+            addPart(inwardCF * CFrame.Angles(0, math.pi, 0), wall.size)
+            table.insert(G._shell, { offset = wall.offset, flip = true })
+        end
+
+        G.Part = G.Parts[1]
+        G.Position = base.Position
+
+        if G.Follow then
+            G._followPivot = pivot
+            G._followConn = UCam.trackConnection(UCam.RunService.Heartbeat:Connect(function()
+                local root = UCam.rootPart
+                if not root or not root.Parent then
+                    if UCam.refreshCharacterRefs then UCam.refreshCharacterRefs() end
+                    root = UCam.rootPart
+                end
+                if not root then return end
+
+                local current = root.Position
+                if G._followPivot and (current - G._followPivot).Magnitude < 0.02 then
+                    return
+                end
+                G._followPivot = current
+
+                local followBase = CFrame.new(current + Vector3.new(0, height / 2 - 2.98, 0)) * CFrame.Angles(0, rot, 0)
+                for index, entry in ipairs(G._shell) do
+                    local part = G.Parts[index]
+                    if part then
+                        local cf = followBase * entry.offset
+                        if entry.flip then
+                            cf = cf * CFrame.Angles(0, math.pi, 0)
+                        end
+                        part.CFrame = cf
+                    end
+                end
+                G.Position = followBase.Position
+            end), "greenScreenFollow")
+        end
     else
         local vertical = UCam.pickClearDirection(pivot, G.Vertical)
         G.Position = pivot
@@ -707,26 +831,9 @@ function UCam.updateGreenScreen()
         end
 
         -- v12.5: giro configurable para encuadrar la pantalla a la camara
-        size = G.Size
-        cf = CFrame.new(G.Position) * CFrame.Angles(0, rot, 0)
+        local cf = CFrame.new(G.Position) * CFrame.Angles(0, rot, 0)
+        G.Part = addPart(cf, Vector3.new(G.Size.X, G.Size.Y, 1))
     end
-
-    local part = Instance.new("Part")
-    part.Name         = "UCam_GreenScreen"
-    part.Anchored     = true
-    part.CanCollide   = false
-    part.CanQuery     = false
-    part.CanTouch     = false
-    part.Massless     = true
-    part.CastShadow   = false
-    part.CFrame       = cf
-    part.Size         = size
-    part.Color        = G.Color
-    part.Material     = Enum.Material.Neon
-    part.Transparency = G.Transparency
-    part.Parent       = workspace
-
-    G.Part = part
 end
 
 -- ============================================================

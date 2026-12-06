@@ -707,6 +707,12 @@ UCam.GreenScreen = {
     AvoidSpawns     = true,
     BoxMode         = false,  -- v14.4.2: caja habitable (te metes dentro y todo el interior es croma)
     BoxDepth        = 60,     -- v14.4.2: fondo de la caja en studs
+    Follow          = true,   -- v14.5: la caja sigue al personaje para no quedarse fuera
+    Parts           = {},     -- v14.5: paneles del caparazón (1 en panel, 12 en caja)
+    Folder          = nil,    -- v14.5: contenedor de los paneles
+    _shell          = nil,    -- v14.5: offsets locales para el seguimiento
+    _followConn     = nil,
+    _followPivot    = nil,
     _spawnCache     = nil,
     _spawnCacheAt   = 0,
 }
