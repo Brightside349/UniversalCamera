@@ -302,6 +302,12 @@ local CLASS_BASES = {
     Tool = {},
     Sound = {},
     Workspace = {},
+    ColorCorrectionEffect = { "LightingEffect" },
+    BloomEffect = { "LightingEffect" },
+    BlurEffect = { "LightingEffect" },
+    DepthOfFieldEffect = { "LightingEffect" },
+    SunRaysEffect = { "LightingEffect" },
+    Atmosphere = {},
 }
 
 local function newInstance(className)
@@ -2415,7 +2421,14 @@ local function whiteWorldScene()
     wall.Color = Color3.new(0.5, 0.25, 0.125)
     wall.Material = Enum.Material.Wood
     wall.Reflectance = 0.4
+    wall.MaterialVariant = "VariantePared"
     wall.Parent = building
+
+    local pilar = newInstance("MeshPart")
+    pilar.Name = "Pilar"
+    pilar.Color = Color3.new(0.6, 0.6, 0.7)
+    pilar.TextureID = "rbxassetid://777"
+    pilar.Parent = building
 
     local poster = newInstance("Decal")
     poster.Name = "Cartel"
@@ -2445,6 +2458,14 @@ local function whiteWorldScene()
     face.Transparency = 0
     face.Parent = head
 
+    -- En los rigs tipo Sonic los ojos son partes sueltas unidas a Head:
+    -- la silueta debe conservarlas tal cual (con sus pupilas).
+    local eye = newInstance("Part")
+    eye.Name = "eye1"
+    eye.Color = Color3.new(1, 1, 1)
+    eye.Material = Enum.Material.Neon
+    eye.Parent = head
+
     local torso = newInstance("Part")
     torso.Name = "Torso"
     torso.Parent = clone
@@ -2458,9 +2479,9 @@ local function whiteWorldScene()
     shirt.Parent = clone
 
     return {
-        city = city, building = building, wall = wall, poster = poster,
+        city = city, building = building, wall = wall, pilar = pilar, poster = poster,
         invisible = invisible, prop = prop, clone = clone, head = head,
-        face = face, torso = torso, humanoid = humanoid, shirt = shirt,
+        face = face, eye = eye, torso = torso, humanoid = humanoid, shirt = shirt,
     }
 end
 
@@ -2504,6 +2525,11 @@ test("pinta el mapa de blanco y los personajes de negro", function()
         near(s.wall.Color.B, 1, 1e-6, "azul")
         eq(s.wall.Material, Enum.Material.Neon, "material plano")
         near(s.wall.Reflectance, 0, 1e-6, "sin reflejos")
+        eq(s.wall.MaterialVariant, "", "el MaterialVariant pintaba encima del blanco")
+        eq(s.pilar.TextureID, "", "y la textura del mesh encima del color")
+        near(s.pilar.Color.R, 1, 1e-6, "el pilar con textura tambien se pinta")
+
+        near(s.eye.Color.R, 1, 1e-6, "los ojos de la silueta siguen blancos")
 
         near(s.torso.Color.R, 0, 1e-6, "el clon queda negro")
         near(s.torso.Color.G, 0, 1e-6, "negro verde")
@@ -2557,12 +2583,17 @@ test("las opciones de cara, detalles y nombres cambian lo que se oculta", functi
         W.KeepFaces = false
         UCam.whiteWorldRefresh()
         eq(s.face.Transparency, 1, "sin KeepFaces la cara tambien se oculta")
+        near(s.eye.Color.R, 0, 1e-6, "y los ojos de parte se pintan de negro")
 
         W.HideDetails = false
         UCam.whiteWorldRefresh()
         eq(s.poster.Transparency, 0, "con detalles visibles el cartel vuelve")
         eq(s.face.Transparency, 0, "y la cara tambien")
         eq(s.shirt.ShirtTemplate, "rbxassetid://1234", "y la ropa tambien")
+
+        W.KeepFaces = true
+        UCam.whiteWorldRefresh()
+        near(s.eye.Color.R, 1, 1e-6, "con KeepFaces los ojos vuelven a su color")
 
         W.HideNames = false
         UCam.whiteWorldRefresh()
@@ -2650,6 +2681,29 @@ test("el alcance del clic elige que se marca", function()
     end)
 end)
 
+test("la luz plana apaga los efectos del juego aunque lleguen tarde", function()
+    withWhiteWorld(function()
+        UCam.whiteWorldStart()
+        local cc = newInstance("ColorCorrectionEffect")
+        cc.Name = "CCJuego"
+        cc.Enabled = true
+        cc.Parent = UCam.Lighting
+        eq(cc.Enabled, false, "un efecto agregado despues tambien se apaga")
+
+        local atmo = newInstance("Atmosphere")
+        atmo.Name = "AtmosferaJuego"
+        atmo.Density = 0.5
+        atmo.Parent = UCam.Lighting
+        near(atmo.Density, 0, 1e-6, "la atmosfera deja de velar la imagen")
+
+        UCam.whiteWorldStop()
+        eq(cc.Enabled, true, "al apagar el efecto del juego vuelve")
+        near(atmo.Density, 0.5, 1e-6, "y la atmosfera tambien")
+        cc:Destroy()
+        atmo:Destroy()
+    end)
+end)
+
 test("al apagar vuelve el mapa original y ya no se pinta nada", function()
     local s
     withWhiteWorld(function()
@@ -2664,6 +2718,8 @@ test("al apagar vuelve el mapa original y ya no se pinta nada", function()
     eq(s.wall.Material, Enum.Material.Wood, "y su material")
     near(s.wall.Reflectance, 0.4, 1e-6, "y su reflejo")
     eq(s.poster.Transparency, 0, "el cartel vuelve")
+    eq(s.wall.MaterialVariant, "VariantePared", "el MaterialVariant vuelve")
+    eq(s.pilar.TextureID, "rbxassetid://777", "y la textura del mesh tambien")
     eq(s.shirt.ShirtTemplate, "rbxassetid://1234", "y la ropa del personaje")
     eq(s.humanoid.DisplayDistanceType, Enum.HumanoidDisplayDistanceType.Viewer, "los nombres vuelven")
     near(s.prop.Color.G, 1, 1e-6, "los props nunca se tocaron")

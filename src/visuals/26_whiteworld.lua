@@ -42,10 +42,10 @@ local SKY_BOX_NAME   = "UCam_WhiteVoid"
 local HOVER_BOX_NAME = "UCam_WhitePick"
 local SKY_BOX_SIZE   = 2048
 local PICK_DISTANCE  = 2000
-local POST_CLASSES   = { "ColorCorrectionEffect", "BloomEffect", "BlurEffect", "DepthOfFieldEffect", "SunRaysEffect" }
+local EFFECT_RECHECK = 1
 local DETAIL_CLASSES = { "ParticleEmitter", "Beam", "Trail", "Fire", "Smoke", "Sparkles", "SurfaceGui", "BillboardGui" }
-local LIGHT_FIELDS   = { "Ambient", "OutdoorAmbient", "Brightness", "GlobalShadows", "ShadowSoftness", "FogColor", "FogStart", "FogEnd" }
-local PART_FIELDS    = { "Color", "Material", "Reflectance" }
+local LIGHT_FIELDS   = { "Ambient", "OutdoorAmbient", "Brightness", "GlobalShadows", "ShadowSoftness", "ExposureCompensation", "FogColor", "FogStart", "FogEnd" }
+local PART_FIELDS    = { "Color", "Material", "Reflectance", "TextureID", "MaterialVariant" }
 
 -- ============================================================
 -- SNAPSHOT / RESTAURACION
@@ -157,6 +157,23 @@ local function isDynamicHeadFace(inst)
     return ok and controls ~= nil
 end
 
+--- En los modelos tipo Sonic/Knuckles los ojos no son un decal: son partes
+-- sueltas (eye1, eye2, REye, LEye...) unidas a la cabeza con Motor6D, cada
+-- una con su malla y su pupila. Se conservan intactas dentro de la
+-- silueta para que los ojos se vean normales.
+local function isEyeOrChild(inst)
+    local node = inst
+    while node and not node:IsA("Model") do
+        local name = tostring(node.Name):lower()
+        if name:find("eye", 1, true) or name:find("ojo", 1, true)
+            or name:find("pupil", 1, true) then
+            return true
+        end
+        node = node.Parent
+    end
+    return false
+end
+
 local function setEnabled(inst, value)
     local record = saveOriginals(inst, { "Enabled" })
     if record.Enabled == value then return false end
@@ -179,6 +196,15 @@ local function paintPart(part, color)
     part.Color = color
     part.Material = FLAT_MATERIAL
     if record.Reflectance and record.Reflectance ~= 0 then part.Reflectance = 0 end
+    -- El MaterialVariant pinta por encima del Color/Material normales y la
+    -- textura del MeshPart por encima de todo: sin vaciarlos, la parte
+    -- conserva el aspecto del mapa aunque Color diga blanco.
+    if record.MaterialVariant and record.MaterialVariant ~= "" then
+        part.MaterialVariant = ""
+    end
+    if record.TextureID and record.TextureID ~= "" then
+        part.TextureID = ""
+    end
     return true
 end
 
@@ -227,8 +253,9 @@ local function hideNames(inst)
     return changed
 end
 
--- Declarada antes de applyTo (que la usa) y definida en su sección.
+-- Declaradas antes de applyTo (que las usa) y definidas en su sección.
 local paintTerrain
+local setPostEffectState
 
 --- Aplica el aspecto que corresponde a una instancia. Devuelve true si
 -- escribio algo. Con "skip" devuelve la instancia a su estado original,
@@ -239,6 +266,17 @@ local function applyTo(inst)
     if target == "skip" then return restoreInstance(inst) end
 
     local color = (target == "silhouette") and W.SilhouetteColor or W.WorldColor
+
+    -- Los ojos de los personajes (decal, malla o parte suelta) se conservan
+    -- intactos con "Conservar la cara" para que se vean las pupilas.
+    if target == "silhouette" and W.KeepFaces and isEyeOrChild(inst) then
+        return restoreInstance(inst)
+    end
+
+    if inst:IsA("LightingEffect") or inst:IsA("Atmosphere") then
+        if isUCamName(inst.Name) then return false end
+        return setPostEffectState(inst, not W.FlatLight)
+    end
 
     if inst:IsA("BasePart") then
         return paintPart(inst, color)
@@ -329,38 +367,53 @@ end
 -- ============================================================
 -- LUZ Y EFECTOS DEL JUEGO
 -- ============================================================
+-- Los efectos viven en W._postEffects (no en W._snapshot) porque el juego
+-- puede agregarlos o moverlos en cualquier momento (mapa, calidad
+-- grafica) y setPostEffects debe poder restaurarlos aunque ya no esten
+-- donde los encontro.
+function setPostEffectState(inst, enabled)
+    if inst:IsA("LightingEffect") then
+        if enabled then
+            local original = W._postEffects[inst]
+            if original == nil then return false end
+            pcall(function() inst.Enabled = original end)
+            W._postEffects[inst] = nil
+            return true
+        end
+        if W._postEffects[inst] == nil then
+            local ok, value = pcall(function() return inst.Enabled end)
+            if not ok then return false end
+            W._postEffects[inst] = value
+        end
+        pcall(function() inst.Enabled = false end)
+        return true
+    end
+    if inst:IsA("Atmosphere") then
+        if enabled then
+            local original = W._postEffects[inst]
+            if original == nil then return false end
+            pcall(function() inst.Density = original end)
+            W._postEffects[inst] = nil
+            return true
+        end
+        if W._postEffects[inst] == nil then
+            local ok, value = pcall(function() return inst.Density end)
+            if not ok then return false end
+            W._postEffects[inst] = value
+        end
+        pcall(function() inst.Density = 0 end)
+        return true
+    end
+    return false
+end
+
 local function setPostEffects(enabled)
-    for _, child in ipairs(UCam.Lighting:GetChildren()) do
-        if not isUCamName(child.Name) then
-            for _, className in ipairs(POST_CLASSES) do
-                if child:IsA(className) then
-                    if enabled then
-                        local original = W._postEffects[child]
-                        if original ~= nil then
-                            pcall(function() child.Enabled = original end)
-                            W._postEffects[child] = nil
-                        end
-                    else
-                        if W._postEffects[child] == nil then
-                            W._postEffects[child] = child.Enabled
-                        end
-                        pcall(function() child.Enabled = false end)
-                    end
-                    break
-                end
-            end
-            if child:IsA("Atmosphere") then
-                if enabled then
-                    local original = W._postEffects[child]
-                    if original ~= nil then
-                        pcall(function() child.Density = original end)
-                        W._postEffects[child] = nil
-                    end
-                else
-                    if W._postEffects[child] == nil then
-                        W._postEffects[child] = child.Density
-                    end
-                    pcall(function() child.Density = 0 end)
+    local holders = { UCam.Lighting, workspace.CurrentCamera }
+    for _, holder in ipairs(holders) do
+        if holder then
+            for _, child in ipairs(holder:GetChildren()) do
+                if not isUCamName(child.Name) then
+                    setPostEffectState(child, enabled)
                 end
             end
         end
@@ -385,6 +438,7 @@ local function applyLighting()
             lighting.OutdoorAmbient = Color3.new(1, 1, 1)
             lighting.Brightness     = 2
             lighting.GlobalShadows  = false
+            lighting.ExposureCompensation = 0
         end)
         setPostEffects(false)
     else
@@ -396,6 +450,7 @@ local function applyLighting()
             lighting.OutdoorAmbient = snapshot.OutdoorAmbient
             lighting.Brightness     = snapshot.Brightness
             lighting.GlobalShadows  = snapshot.GlobalShadows
+            lighting.ExposureCompensation = snapshot.ExposureCompensation
         end)
         setPostEffects(true)
     end
@@ -676,9 +731,28 @@ local function raycastFromCursor()
 
     local params = RaycastParams.new()
     params.FilterType = Enum.RaycastFilterType.Exclude
-    params.FilterDescendantsInstances = { camera }
     params.IgnoreWater = true
-    return workspace:Raycast(origin, direction * PICK_DISTANCE, params)
+    -- Los mapas estan llenos de partes invisibles (hitboxes, triggers,
+    -- zonas): si el rayo se detiene en la primera, el clic "marca" algo
+    -- que no se ve y parece que la estructura no se detecta. Se vuelve a
+    -- lanzar excluyendo cada golpe invisible hasta dar con geometria real.
+    local filter = { camera }
+    params.FilterDescendantsInstances = filter
+    for _ = 1, 8 do
+        local result = workspace:Raycast(origin, direction * PICK_DISTANCE, params)
+        if not result or not result.Instance then return nil end
+        local hit = result.Instance
+        local transparency
+        if hit:IsA("BasePart") then
+            transparency = hit.Transparency
+        elseif hit:IsA("Terrain") then
+            return result
+        end
+        if not transparency or transparency < 1 then return result end
+        table.insert(filter, hit)
+        params.FilterDescendantsInstances = filter
+    end
+    return nil
 end
 
 function UCam.whiteWorldPick(mode)
@@ -897,6 +971,10 @@ UCam.trackConnection(
     "WhiteWorld:Pick"
 )
 
+-- El juego agrega o reactiva efectos al cambiar de mapa o de calidad
+-- grafica (Atmosphere, Bloom, blur...): con la luz plana activa se vuelven
+-- a apagar cada tanto sin esperar a que el usuario toque nada.
+local lastEffectCheck = 0
 UCam.trackConnection(
     UCam.RunService.RenderStepped:Connect(function()
         -- La caja del fondo no sigue sola a la camara (los hijos de la camara
@@ -907,8 +985,25 @@ UCam.trackConnection(
                 W._box.CFrame = CFrame.new(camera.CFrame.Position)
             end
         end
+        if W.Enabled and W.FlatLight then
+            local now = os.clock()
+            if now - lastEffectCheck >= EFFECT_RECHECK then
+                lastEffectCheck = now
+                setPostEffects(false)
+            end
+        end
         if not W.PickMode then return end
         updateHoverBox()
     end),
     "WhiteWorld:Hover"
+)
+
+-- Los efectos del juego cuelgan de Lighting (no del workspace): sin esta
+-- conexion, un Atmosphere o Bloom movido ahi a mitad de partida se colaria.
+UCam.trackConnection(
+    UCam.Lighting.DescendantAdded:Connect(function(inst)
+        if not W.Enabled then return end
+        applyTo(inst)
+    end),
+    "WhiteWorld:LightingAdded"
 )

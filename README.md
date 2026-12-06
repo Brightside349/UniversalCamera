@@ -636,7 +636,33 @@ para filmar tomas de camara.
   `Enum:GetEnumItems`, `DescendantAdded` y `Players.PlayerAdded`.
 - El Loader apunta al tag `v14.4.0`.
 
-> Version estable: `v14.4.0`.
+### v14.4.1
+
+- **Mundo blanco: partes que no se pintaban**. El `MaterialVariant` y la
+  `TextureID` propia del `MeshPart` se dibujan por encima del Color/Material;
+  ahora `paintPart` los vacía (con snapshot y restauración), así que pilares,
+  banderines y demás geometría texturizada del mapa sí quedan blancos. Es por
+  clase, no por nombre: vale para cualquier mapa.
+- **Marcar estructuras: clic que no detectaba**. Los mapas están llenos de
+  partes invisibles con `CanQuery=true` (hitboxes, triggers) que se comían el
+  rayo. El raycast del picker ahora se relanza excluyendo cada golpe con
+  `Transparency >= 1` (hasta 8 intentos) hasta dar con geometría visible.
+- **Gráficos al máximo: brillo y blur**. Los `Atmosphere`/efectos que el juego
+  mueve a Lighting o a la cámara al cambiar de mapa o de calidad gráfica se
+  apagan al vuelo: nueva conexión `Lighting.DescendantAdded`, revisado
+  periódico cada 1 s en `RenderStepped`, y cualquier `LightingEffect` (no solo
+  la lista fija de antes) entra en la regla. Además `ExposureCompensation` se
+  fija en 0 con la luz plana y vuelve a su valor al apagarla.
+- **Ojos de los modelos del juego**. En rigs tipo Sonic/Knuckles los ojos son
+  partes sueltas (`eye1`, `eye2`, `REye`/`LEye`) unidas a Head por Motor6D,
+  con su propia malla y pupila. Con `Conservar la cara (ojos)` activo, toda
+  parte llamada `eye`/`ojo`/`pupil` dentro de una silueta (y sus mallas y
+  texturas hijas) se conserva intacta: cuerpo negro, ojos y pupilas normales.
+- Pruebas: 6 nuevas aserciones y 1 prueba nueva en `tests/run.lua` (43 en
+  total); stubs ampliados con las bases `LightingEffect` y `Atmosphere`.
+- El Loader apunta al tag `v14.4.1`.
+
+> Version estable: `v14.4.1`.
 >
 > Novedades v11: pestaña 🪑 Props (spawn por ID, mover con cámara, rotar,
 > escalar, snap al suelo, colisión y persistencia), eliminación de opciones
@@ -646,7 +672,7 @@ para filmar tomas de camara.
 
 Pega el contenido de `Loader.lua` en el entorno de ejecucion. El Loader
 descarga las partes de `src/` desde GitHub raw y usa jsDelivr como fallback.
-La version publicada apunta al tag `v14.4.0`.
+La version publicada apunta al tag `v14.4.1`.
 
 Para probar una rama de desarrollo, cambia temporalmente:
 
@@ -657,7 +683,7 @@ local VERSION = "main"
 Para una ejecucion reproducible, conserva un tag:
 
 ```lua
-local VERSION = "v14.4.0"
+local VERSION = "v14.4.1"
 ```
 
 ## Interfaz (v13)
