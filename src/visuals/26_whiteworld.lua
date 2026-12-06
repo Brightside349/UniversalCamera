@@ -40,6 +40,7 @@ local W = UCam.WhiteWorld
 local FLAT_MATERIAL  = Enum.Material.Neon
 local SKY_BOX_NAME   = "UCam_WhiteVoid"
 local HOVER_BOX_NAME = "UCam_WhitePick"
+local FLAT_SA_NAME   = "UCam_FlatSA"
 local SKY_BOX_SIZE   = 2048
 local PICK_DISTANCE  = 2000
 local EFFECT_RECHECK = 1
@@ -69,6 +70,12 @@ local function restoreInstance(inst)
         pcall(function() inst[field] = value end)
     end
     W._snapshot[inst] = nil
+    -- El SurfaceAppearance plano que se le inserta a los meshes con textura
+    -- cocida se retira junto con las propiedades de la parte.
+    if inst:IsA("MeshPart") then
+        local flat = inst:FindFirstChild(FLAT_SA_NAME)
+        if flat then pcall(function() flat:Destroy() end) end
+    end
     return true
 end
 
@@ -188,6 +195,20 @@ local function hideDecal(inst)
     return true
 end
 
+--- Los MeshPart suelen traer la textura cocida en el propio mesh (sin
+-- SurfaceAppearance): en ese caso el motor ignora el Color y la parte
+-- seguiria viendose con su aspecto original. Un SurfaceAppearance vacio
+-- gana sobre la textura cocida y deja pintar con el color plano del modo.
+local function ensureFlatSurface(part)
+    if not part:IsA("MeshPart") then return end
+    local ok, meshId = pcall(function() return part.MeshId end)
+    if not ok or not meshId or meshId == "" then return end
+    if part:FindFirstChildOfClass("SurfaceAppearance") then return end
+    local sa = Instance.new("SurfaceAppearance")
+    sa.Name = FLAT_SA_NAME
+    sa.Parent = part
+end
+
 local function paintPart(part, color)
     -- Las partes invisibles del juego (hitboxes, triggers) no se pintan:
     -- volverlas opacas revelaria geometria que el mapa esconde a proposito.
@@ -205,6 +226,7 @@ local function paintPart(part, color)
     if record.TextureID and record.TextureID ~= "" then
         part.TextureID = ""
     end
+    ensureFlatSurface(part)
     return true
 end
 
@@ -293,11 +315,15 @@ local function applyTo(inst)
             and isDynamicHeadFace(inst) then
             return restoreInstance(inst)
         end
-        if not W.HideDetails then return restoreInstance(inst) end
+        -- El ColorMap/TextureId es la pintura de la parte, no un "detalle":
+        -- se vacia siempre, si no el mapa seguiria con su color original
+        -- aunque el Color diga blanco. "Ocultar detalles" solo gobierna
+        -- decals, particulas y letreros.
         return clearMeshTextures(inst)
     end
     if CLOTHING_FIELDS[inst.ClassName] then
-        if not W.HideDetails then return restoreInstance(inst) end
+        -- La ropa dibuja su plantilla encima del cuerpo: una silueta negra
+        -- con camisa visible no es silueta, asi que se vacia siempre.
         return clearClothing(inst)
     end
     if inst:IsA("Humanoid") then

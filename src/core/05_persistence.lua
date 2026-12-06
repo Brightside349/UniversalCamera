@@ -166,7 +166,16 @@ local SCHEMA = {
         KeepFaces = nil, HideDetails = nil, FlatLight = nil, Sky = nil,
         HideNames = nil, IncludeLocal = nil, IncludeOthers = nil,
         IncludeClones = nil, FogDistance = nil, PickScope = nil,
-        WorldColor = colorSchema, SilhouetteColor = colorSchema,
+        WorldColor = function(value)
+            local color = colorSchema(value)
+            -- v14.4.2: el blanco pleno de las versiones anteriores se migra
+            -- al gris por defecto (#9b9b9b); sobreexpone menos las tomas.
+            if color and color.R > 0.999 and color.G > 0.999 and color.B > 0.999 then
+                return Color3.fromRGB(155, 155, 155)
+            end
+            return color
+        end,
+        SilhouetteColor = colorSchema,
     },
 
     -- Lighting

@@ -662,7 +662,35 @@ para filmar tomas de camara.
   total); stubs ampliados con las bases `LightingEffect` y `Atmosphere`.
 - El Loader apunta al tag `v14.4.1`.
 
-> Version estable: `v14.4.1`.
+### v14.4.2
+
+- **Mundo blanco: texturas cocidas**. Los `MeshPart` con la textura dentro
+  del propio mesh (sin `SurfaceAppearance`) ignoran el `Color`; ahora se les
+  inserta un `SurfaceAppearance` vacío (`UCam_FlatSA`) que gana sobre la
+  textura cocida y deja pintar la parte. Se retira solo al restaurar. Era lo
+  que hacía que trozos del mapa siguieran con su color original (o negruzcos
+  si la textura era oscura).
+- **Texturas y ropa ya no dependen de "Ocultar detalles"**: el `ColorMap` de
+  los `SurfaceAppearance`, el `TextureId` de los `SpecialMesh` y las
+  plantillas de ropa son la pintura de la parte, no un detalle, así que se
+  vacían siempre. "Ocultar detalles" ahora solo gobierna decals, partículas
+  y letreros.
+- **Gris por defecto (#9b9b9b)**: el blanco pleno sobreexpone las tomas; el
+  color del mundo ahora arranca en gris suave (cielo infinito y niebla
+  incluidos) y los ajustes guardados en blanco puro se migran al cargar.
+- **Croma en modo caja**: nuevo toggle `Modo caja (meterse adentro)` que
+  convierte la pantalla en una caja centrada en tu personaje (Ancho × Alto ×
+  Fondo). Las caras de un `Part` se ven por ambos lados, así que al entrar,
+  el interior se ve del color croma en todas direcciones. `CanQuery=false`
+  para que no estorbe al marcar estructuras.
+- **Selector de color para el croma**: la pestaña Estudio usa el mismo
+  `ColorPicker` del mundo blanco en vez de los tres sliders R/G/B (los
+  preajustes y "Usar el color del cielo" siguen).
+- Pruebas: 3 nuevas en `tests/run.lua` (45 en total) y stub con
+  `CFrame.Angles`.
+- El Loader apunta al tag `v14.4.2`.
+
+> Version estable: `v14.4.2`.
 >
 > Novedades v11: pestaña 🪑 Props (spawn por ID, mover con cámara, rotar,
 > escalar, snap al suelo, colisión y persistencia), eliminación de opciones
@@ -672,7 +700,7 @@ para filmar tomas de camara.
 
 Pega el contenido de `Loader.lua` en el entorno de ejecucion. El Loader
 descarga las partes de `src/` desde GitHub raw y usa jsDelivr como fallback.
-La version publicada apunta al tag `v14.4.1`.
+La version publicada apunta al tag `v14.4.2`.
 
 Para probar una rama de desarrollo, cambia temporalmente:
 
@@ -683,7 +711,7 @@ local VERSION = "main"
 Para una ejecucion reproducible, conserva un tag:
 
 ```lua
-local VERSION = "v14.4.1"
+local VERSION = "v14.4.2"
 ```
 
 ## Interfaz (v13)

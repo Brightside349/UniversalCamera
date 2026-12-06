@@ -705,6 +705,8 @@ UCam.GreenScreen = {
     Rotation        = 0,      -- v12.5: giro de la pantalla sobre su eje Y
     AutoFit         = false,  -- v12.5: ajustar tamaño al encuadre de la camara
     AvoidSpawns     = true,
+    BoxMode         = false,  -- v14.4.2: caja habitable (te metes dentro y todo el interior es croma)
+    BoxDepth        = 60,     -- v14.4.2: fondo de la caja en studs
     _spawnCache     = nil,
     _spawnCacheAt   = 0,
 }
@@ -718,7 +720,7 @@ UCam.GreenScreen = {
 -- ============================================================
 UCam.WhiteWorld = {
     Enabled         = false,
-    WorldColor      = Color3.fromRGB(255, 255, 255),
+    WorldColor      = Color3.fromRGB(155, 155, 155), -- #9b9b9b: el blanco pleno sale sobreexpuesto
     SilhouetteColor = Color3.fromRGB(0, 0, 0),
     KeepFaces       = true,   -- conservar la cara (los ojos) en las siluetas
     HideDetails     = true,   -- decals, texturas, partículas y letreros del mapa

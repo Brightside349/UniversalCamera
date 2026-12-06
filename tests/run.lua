@@ -78,6 +78,10 @@ function CFrame.fromEulerAnglesXYZ(rx, ry, rz)
         sx * sz - cx * sy * cz, sx * cz + cx * sy * sz, cx * cy)
 end
 
+-- La pantalla de croma gira con CFrame.Angles; para las pruebas basta el
+-- euler XYZ del stub (solo importan posicion y tamanos).
+CFrame.Angles = CFrame.fromEulerAnglesXYZ
+
 local function normalize(v)    local m = math.sqrt(v.x * v.x + v.y * v.y + v.z * v.z)
     if m == 0 then return Vector3.new(0, 0, 0) end
     return Vector3.new(v.x / m, v.y / m, v.z / m)
@@ -2407,6 +2411,32 @@ end)
 -- ============================================================
 print("\n== Mundo blanco ==")
 
+test("la pantalla de croma en modo caja rodea al personaje", function()
+    local G = UCam.GreenScreen
+    local saved = { Enabled = G.Enabled, BoxMode = G.BoxMode, BoxDepth = G.BoxDepth }
+    G.Enabled = true
+    G.BoxMode = true
+    G.BoxDepth = 80
+    UCam.updateGreenScreen()
+    local part = G.Part
+    truthy(part, "la pantalla existe")
+    near(part.Size.Z, 80, 1e-6, "la caja tiene fondo")
+    near(part.Size.X, G.Size.X, 1e-6, "y usa el ancho configurado")
+    eq(part.Material, Enum.Material.Neon, "croma plano")
+    eq(part.CanCollide, false, "no bloquea al caminar dentro")
+    eq(part.CanQuery, false, "no estorba al marcar estructuras")
+
+    G.BoxMode = false
+    UCam.updateGreenScreen()
+    near(G.Part.Size.Z, 1, 1e-6, "sin modo caja vuelve el panel fino")
+
+    G.Enabled = false
+    UCam.destroyGreenScreen()
+    G.BoxMode = saved.BoxMode
+    G.BoxDepth = saved.BoxDepth
+    G.Enabled = saved.Enabled
+end)
+
 local function whiteWorldScene()
     local city = newInstance("Model")
     city.Name = "Ciudad"
@@ -2429,6 +2459,19 @@ local function whiteWorldScene()
     pilar.Color = Color3.new(0.6, 0.6, 0.7)
     pilar.TextureID = "rbxassetid://777"
     pilar.Parent = building
+
+    -- Textura cocida en el mesh sin SurfaceAppearance: el motor ignora el
+    -- Color a menos que se inserte un SurfaceAppearance vacio.
+    local baked = newInstance("MeshPart")
+    baked.Name = "Roca"
+    baked.MeshId = "rbxassetid://9001"
+    baked.Color = Color3.new(0.2, 0.2, 0.2)
+    baked.Parent = building
+
+    local sa = newInstance("SurfaceAppearance")
+    sa.Name = "Piel"
+    sa.ColorMap = "rbxassetid://555"
+    sa.Parent = pilar
 
     local poster = newInstance("Decal")
     poster.Name = "Cartel"
@@ -2480,6 +2523,7 @@ local function whiteWorldScene()
 
     return {
         city = city, building = building, wall = wall, pilar = pilar, poster = poster,
+        baked = baked, sa = sa,
         invisible = invisible, prop = prop, clone = clone, head = head,
         face = face, eye = eye, torso = torso, humanoid = humanoid, shirt = shirt,
     }
@@ -2501,13 +2545,26 @@ local function withWhiteWorld(body)
         FlatLight = W.FlatLight, Sky = W.Sky, IncludeLocal = W.IncludeLocal,
         IncludeOthers = W.IncludeOthers, IncludeClones = W.IncludeClones,
         FogDistance = W.FogDistance, PickScope = W.PickScope, PickMode = W.PickMode,
+        WorldColor = W.WorldColor, SilhouetteColor = W.SilhouetteColor,
     }
+    -- Colores fijos para que las aserciones no dependan del default de turno.
+    W.WorldColor = Color3.new(1, 1, 1)
+    W.SilhouetteColor = Color3.new(0, 0, 0)
     local ok, err = pcall(body)
     UCam.whiteWorldClearMarks()
     UCam.whiteWorldStop()
     for field, value in pairs(saved) do W[field] = value end
     if not ok then error(err, 2) end
 end
+
+test("el mundo blanco arranca en gris suave por defecto", function()
+    -- v14.4.2: el blanco pleno (#ffffff) sobreexpone las tomas; el default
+    -- de fabrica es #9b9b9b y los ajustes guardados en blanco se migran.
+    local c = UCam.WhiteWorld.WorldColor
+    near(c.R, 155 / 255, 1e-6, "#9b9b9b por defecto")
+    near(c.G, 155 / 255, 1e-6, "verde")
+    near(c.B, 155 / 255, 1e-6, "azul")
+end)
 
 test("pinta el mapa de blanco y los personajes de negro", function()
     withWhiteWorld(function()
@@ -2527,7 +2584,11 @@ test("pinta el mapa de blanco y los personajes de negro", function()
         near(s.wall.Reflectance, 0, 1e-6, "sin reflejos")
         eq(s.wall.MaterialVariant, "", "el MaterialVariant pintaba encima del blanco")
         eq(s.pilar.TextureID, "", "y la textura del mesh encima del color")
+        eq(s.sa.ColorMap, "", "el ColorMap del pilar tambien se vacia")
         near(s.pilar.Color.R, 1, 1e-6, "el pilar con textura tambien se pinta")
+        local flat = s.baked:FindFirstChildOfClass("SurfaceAppearance")
+        truthy(flat, "al mesh con textura cocida se le inserta un SurfaceAppearance")
+        eq(flat and flat.Name, "UCam_FlatSA", "con nombre de UCam para retirarlo")
 
         near(s.eye.Color.R, 1, 1e-6, "los ojos de la silueta siguen blancos")
 
@@ -2589,7 +2650,8 @@ test("las opciones de cara, detalles y nombres cambian lo que se oculta", functi
         UCam.whiteWorldRefresh()
         eq(s.poster.Transparency, 0, "con detalles visibles el cartel vuelve")
         eq(s.face.Transparency, 0, "y la cara tambien")
-        eq(s.shirt.ShirtTemplate, "rbxassetid://1234", "y la ropa tambien")
+        eq(s.sa.ColorMap, "", "las texturas del mapa se vacian igual: son la pintura, no un detalle")
+        eq(s.shirt.ShirtTemplate, "", "y la ropa de la silueta tambien")
 
         W.KeepFaces = true
         UCam.whiteWorldRefresh()
@@ -2720,6 +2782,8 @@ test("al apagar vuelve el mapa original y ya no se pinta nada", function()
     eq(s.poster.Transparency, 0, "el cartel vuelve")
     eq(s.wall.MaterialVariant, "VariantePared", "el MaterialVariant vuelve")
     eq(s.pilar.TextureID, "rbxassetid://777", "y la textura del mesh tambien")
+    eq(s.sa.ColorMap, "rbxassetid://555", "el ColorMap vuelve")
+    eq(s.baked:FindFirstChildOfClass("SurfaceAppearance"), nil, "el SurfaceAppearance insertado se retira")
     eq(s.shirt.ShirtTemplate, "rbxassetid://1234", "y la ropa del personaje")
     eq(s.humanoid.DisplayDistanceType, Enum.HumanoidDisplayDistanceType.Viewer, "los nombres vuelven")
     near(s.prop.Color.G, 1, 1e-6, "los props nunca se tocaron")

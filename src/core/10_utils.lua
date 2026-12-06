@@ -677,22 +677,38 @@ end
 
 function UCam.updateGreenScreen()
     UCam.destroyGreenScreen()
-    if not UCam.GreenScreen.Enabled then return end
+    local G = UCam.GreenScreen
+    if not G.Enabled then return end
 
     UCam.refreshCharacterRefs()
     local pivot = UCam.rootPart and UCam.rootPart.Position or Vector3.new(0, 0, 0)
 
-    local vertical = UCam.pickClearDirection(pivot, UCam.GreenScreen.Vertical)
-    UCam.GreenScreen.Position = pivot
-
-    if vertical == "Arriba" then
-        UCam.GreenScreen.Position = pivot + Vector3.new(0, UCam.GreenScreen.VerticalOffset + UCam.GreenScreen.Size.Y / 2, 0)
-    elseif vertical == "Abajo" then
-        UCam.GreenScreen.Position = pivot + Vector3.new(0, -(UCam.GreenScreen.VerticalOffset + UCam.GreenScreen.Size.Y / 2), 0)
-    elseif vertical == "Enfrente" then
-        UCam.GreenScreen.Position = pivot + Vector3.new(0, UCam.GreenScreen.Size.Y / 2 - 2, UCam.GreenScreen.Distance)
+    local rot = math.rad(G.Rotation or 0)
+    local size, cf
+    if G.BoxMode then
+        -- v14.4.2: caja habitable centrada en tu personaje. Las caras de un
+        -- Part se ven por ambos lados, asi que al entrar el interior sigue
+        -- siendo croma solido en todas direcciones (techo incluido).
+        size = Vector3.new(G.Size.X, G.Size.Y, math.max(G.BoxDepth or 60, 4))
+        cf = CFrame.new(pivot + Vector3.new(0, size.Y / 2 - 3, 0)) * CFrame.Angles(0, rot, 0)
+        G.Position = pivot
     else
-        UCam.GreenScreen.Position = pivot + Vector3.new(0, UCam.GreenScreen.Size.Y / 2 - 2, -UCam.GreenScreen.Distance)
+        local vertical = UCam.pickClearDirection(pivot, G.Vertical)
+        G.Position = pivot
+
+        if vertical == "Arriba" then
+            G.Position = pivot + Vector3.new(0, G.VerticalOffset + G.Size.Y / 2, 0)
+        elseif vertical == "Abajo" then
+            G.Position = pivot + Vector3.new(0, -(G.VerticalOffset + G.Size.Y / 2), 0)
+        elseif vertical == "Enfrente" then
+            G.Position = pivot + Vector3.new(0, G.Size.Y / 2 - 2, G.Distance)
+        else
+            G.Position = pivot + Vector3.new(0, G.Size.Y / 2 - 2, -G.Distance)
+        end
+
+        -- v12.5: giro configurable para encuadrar la pantalla a la camara
+        size = G.Size
+        cf = CFrame.new(G.Position) * CFrame.Angles(0, rot, 0)
     end
 
     local part = Instance.new("Part")
@@ -702,16 +718,15 @@ function UCam.updateGreenScreen()
     part.CanQuery     = false
     part.CanTouch     = false
     part.Massless     = true
-    -- v12.5: giro configurable para encuadrar la pantalla a la camara
-    local rot = math.rad(UCam.GreenScreen.Rotation or 0)
-    part.CFrame       = CFrame.new(UCam.GreenScreen.Position) * CFrame.Angles(0, rot, 0)
-    part.Size         = UCam.GreenScreen.Size
-    part.Color        = UCam.GreenScreen.Color
+    part.CastShadow   = false
+    part.CFrame       = cf
+    part.Size         = size
+    part.Color        = G.Color
     part.Material     = Enum.Material.Neon
-    part.Transparency = UCam.GreenScreen.Transparency
+    part.Transparency = G.Transparency
     part.Parent       = workspace
 
-    UCam.GreenScreen.Part = part
+    G.Part = part
 end
 
 -- ============================================================

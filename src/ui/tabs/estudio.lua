@@ -23,7 +23,7 @@ function UCam.build_estudio(Window)
     Tab:CreateSection("Pantalla de croma")
     Tab:CreateParagraph({
         Title = "Fondo uniforme para grabar",
-        Content = "Crea un panel sólido detrás de tu personaje para hacer chroma key en edición. Solo lo ves tú y nunca se envía al servidor.",
+        Content = "Crea un panel sólido detrás de tu personaje para hacer chroma key en edición, o activa el Modo caja para rodearte y grabar dentro del color. Solo lo ves tú y nunca se envía al servidor.",
     })
     Tab:CreateToggle({
         Name = "Activar pantalla",
@@ -61,27 +61,11 @@ function UCam.build_estudio(Window)
             end
         end,
     })
-    Tab:CreateSlider({
-        Name = "Rojo", Range = { 0, 255 }, Increment = 1,
-        CurrentValue = math.floor(G.Color.R * 255),
-        Callback = function(v)
-            G.Color = Color3.fromRGB(math.floor(v), math.floor(G.Color.G * 255), math.floor(G.Color.B * 255))
-            if G.Enabled then UCam.updateGreenScreen() end
-        end,
-    })
-    Tab:CreateSlider({
-        Name = "Verde", Range = { 0, 255 }, Increment = 1,
-        CurrentValue = math.floor(G.Color.G * 255),
-        Callback = function(v)
-            G.Color = Color3.fromRGB(math.floor(G.Color.R * 255), math.floor(v), math.floor(G.Color.B * 255))
-            if G.Enabled then UCam.updateGreenScreen() end
-        end,
-    })
-    Tab:CreateSlider({
-        Name = "Azul", Range = { 0, 255 }, Increment = 1,
-        CurrentValue = math.floor(G.Color.B * 255),
-        Callback = function(v)
-            G.Color = Color3.fromRGB(math.floor(G.Color.R * 255), math.floor(G.Color.G * 255), math.floor(v))
+    Tab:CreateColorPicker({
+        Name = "Color de la pantalla",
+        Color = G.Color,
+        Callback = function(c)
+            G.Color = c
             if G.Enabled then UCam.updateGreenScreen() end
         end,
     })
@@ -114,6 +98,23 @@ function UCam.build_estudio(Window)
         Callback = function(v)
             G.Size = Vector3.new(G.Size.X, v, 1)
             if G.Enabled then UCam.updateGreenScreen() end
+        end,
+    })
+    Tab:CreateToggle({
+        Name = "Modo caja (meterse adentro)",
+        Desc = "Convierte la pantalla en una caja centrada en tu personaje: al entrar, el interior se ve del color croma en todas direcciones (Ancho y Alto mandan, Fondo da la profundidad).",
+        CurrentValue = G.BoxMode,
+        Callback = function(v)
+            G.BoxMode = v
+            if G.Enabled then UCam.updateGreenScreen() end
+        end,
+    })
+    Tab:CreateSlider({
+        Name = "Fondo de la caja", Range = { 10, 300 }, Increment = 5, Suffix = "st",
+        CurrentValue = G.BoxDepth or 60,
+        Callback = function(v)
+            G.BoxDepth = v
+            if G.Enabled and G.BoxMode then UCam.updateGreenScreen() end
         end,
     })
     Tab:CreateSlider({
@@ -263,7 +264,7 @@ function UCam.build_estudio(Window)
         Callback = function(v) WW.KeepFaces = v; repaint() end,
     })
     Tab:CreateToggle({
-        Name = "Ocultar detalles (texturas, partículas, carteles)",
+        Name = "Ocultar detalles (partículas, carteles)",
         CurrentValue = WW.HideDetails,
         Callback = function(v) WW.HideDetails = v; repaint() end,
     })
