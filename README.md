@@ -600,7 +600,43 @@ para filmar tomas de camara.
   SurfaceGui exacto que Plano; el BillboardGui tenía el mismo tope de 100 px.
 - El Loader apunta al tag `v14.3.4`.
 
-> Version estable: `v14.3.4`.
+### v14.4.0
+
+- **Mundo blanco (siluetas)** en 🎬 Estudio: pinta todo el mapa de blanco y a
+  los jugadores de negro, solo en tu cliente, para los edits de siluetas. El
+  acabado es plano de verdad: material **Neon** (color puro, sin luz ni
+  sombras) y luz ambiente blanca con los efectos del juego apagados. El
+  pintado va por lotes cediendo el hilo cada 400 instancias para no congelar
+  mapas grandes, y lo que entra por streaming se pinta al vuelo con
+  `DescendantAdded`.
+- **Fondo blanco infinito**: una caja blanca de 2048 studs (el máximo del
+  motor por eje) colgada de `CurrentCamera` con la CFrame identidad, así
+  siempre te rodea y tapa lo que quede más allá. La niebla no sirve para esto
+  porque Roblox no aplica la niebla al cielo; por eso queda como slider
+  opcional aparte (0 = apagada).
+- **Ojos y cara**: `Conservar la cara (ojos)` deja los decals
+  `face`/`cara`/`eye`/`ojo` de la cabeza y el `ColorMap` de las caras
+  dinámicas (`FaceControls`), que es donde se dibujan los ojos. Limitación:
+  las caras oscuras por defecto no se ven sobre negro; solo se aprecian las
+  que tienen ojos claros.
+- **Marcar estructuras**: con `Modo selección` activo, **clic izquierdo**
+  marca en negro y **clic derecho** devuelve el aspecto normal. `Qué
+  selecciona el clic` elige entre la parte, el primer modelo o el modelo
+  raíz. Los marcados guardan su ruta (`Ciudad.Edificio`) y se reatan solos si
+  el streaming destruye el objeto y lo vuelve a crear.
+- **Qué no se toca**: props (`UCam_Prop_*`), marca de agua (`UCam_Marca*`),
+  pantalla verde, cámara ni nada con nombre `UCam*`. Los clones
+  (`UCam_Clone*`) sí se pintan de negro, con toggle propio. Las partes con
+  `Transparency >= 1` (hitboxes y triggers) se dejan intactas para no revelar
+  geometría que el mapa esconde a propósito.
+- Al apagar el modo (o al hacer `Unload()`) cada propiedad vuelve a su valor
+  original desde el snapshot. Los ajustes se guardan por juego; el modo
+  activado y los marcados son de sesión.
+- Pruebas: 5 nuevas en `tests/run.lua` (42 en total) y stubs ampliados con
+  `Enum:GetEnumItems`, `DescendantAdded` y `Players.PlayerAdded`.
+- El Loader apunta al tag `v14.4.0`.
+
+> Version estable: `v14.4.0`.
 >
 > Novedades v11: pestaña 🪑 Props (spawn por ID, mover con cámara, rotar,
 > escalar, snap al suelo, colisión y persistencia), eliminación de opciones
@@ -610,7 +646,7 @@ para filmar tomas de camara.
 
 Pega el contenido de `Loader.lua` en el entorno de ejecucion. El Loader
 descarga las partes de `src/` desde GitHub raw y usa jsDelivr como fallback.
-La version publicada apunta al tag `v14.3.4`.
+La version publicada apunta al tag `v14.4.0`.
 
 Para probar una rama de desarrollo, cambia temporalmente:
 
@@ -621,7 +657,7 @@ local VERSION = "main"
 Para una ejecucion reproducible, conserva un tag:
 
 ```lua
-local VERSION = "v14.3.4"
+local VERSION = "v14.4.0"
 ```
 
 ## Interfaz (v13)
@@ -702,6 +738,33 @@ local VERSION = "v14.3.4"
 La marca vive en tu cliente: los demás jugadores no la ven y nada se envía al
 servidor. Se guarda por juego y reaparece la próxima sesión.
 
+## Mundo blanco (v14.4)
+
+1. Abre **🎬 Estudio** (Creación) y activa **Activar mundo blanco**: todo el
+   mapa se pinta de blanco plano y los personajes quedan como siluetas negras.
+   El aviso te dice cuántas instancias se pintaron; en mapas grandes tarda unos
+   segundos porque el repintado va por lotes para no congelar el cliente.
+2. Ajusta el acabado: **Conservar la cara (ojos)**, **Ocultar detalles**
+   (texturas, partículas, carteles), **Luz plana y efectos del juego apagados**,
+   **Ocultar nombres y barras de vida** y **Fondo blanco infinito**. Los dos
+   selectores de color cambian el blanco del mapa y el negro de las siluetas, y
+   los toggles **Mi personaje / Otros jugadores / Clones de UCam en negro**
+   deciden quién se convierte en silueta.
+3. Para que una estructura se vea en la cinemática, activa **Modo selección
+   (clic en el mapa)** y haz **clic izquierdo** sobre ella (queda negra) o
+   **clic derecho** (vuelve a su aspecto normal). Una caja de selección te
+   muestra qué vas a marcar antes de hacer clic. **Qué selecciona el clic**
+   decide el alcance: la parte suelta, el primer modelo o el modelo raíz.
+4. La lista **Marcados** recoge lo marcado; desde ahí puedes quitar el marcado
+   seleccionado, quitarlos todos, **🔄 Repintar el mapa** (si el juego cambió
+   colores o el streaming cargó otra zona) o **📊 Estado del pintado**.
+5. Al desactivar el modo, el mapa vuelve a su aspecto original. Todo es local:
+   los demás jugadores no ven nada y no se envía nada al servidor.
+
+> Los props, la marca de agua y la pantalla verde no se pintan, así puedes
+> firmar la toma. Las partes invisibles del juego (hitboxes, triggers) tampoco:
+> volverlas blancas revelaría geometría que el mapa esconde a propósito.
+
 ## Clones locales (v12.7)
 
 1. Abre la pestaña **👥 Clones** y elige a quien clonar (tu o cualquier jugador).
@@ -764,7 +827,9 @@ Universal Camera/
     │   ├── 10_utils.lua         # helpers y cleanup transversal
     │   └── 90_init.lua          # persistencia, UI y Unload final
     ├── visuals/
-    │   └── 20_filters.lua       # filtros y postprocesado
+    │   ├── 20_filters.lua       # filtros y postprocesado
+    │   ├── 25_slowmo.lua        # camara lenta local de animaciones
+    │   └── 26_whiteworld.lua    # mundo blanco y siluetas negras (v14.4)
     ├── actors/
     │   ├── 30_fun.lua           # diversion, escala y efectos locales
     │   ├── 32_bodycolor.lua     # colores y materiales

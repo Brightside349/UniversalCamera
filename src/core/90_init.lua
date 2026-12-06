@@ -43,6 +43,9 @@ function UCam.Unload()
         if UCam.modelSwapStop then pcall(UCam.modelSwapStop, true) end
         if UCam.propAnimStopAll then UCam.propAnimStopAll() end
         if UCam.destroyGreenScreen then UCam.destroyGreenScreen() end
+        -- v14.4: devolver el mapa a su aspecto original (puede tardar un
+        -- instante en mapas grandes: la restauración va por lotes).
+        if UCam.whiteWorldStop then pcall(UCam.whiteWorldStop) end
         if UCam.destroyLetterbox then UCam.destroyLetterbox() end
         if UCam.destroyVignetteGui then UCam.destroyVignetteGui() end
         if UCam.destroyCustomSky then UCam.destroyCustomSky() end

@@ -1,10 +1,10 @@
 -- ============================================================
--- Universal Camera PRO v14.3.4 · Loader
+-- Universal Camera PRO v14.4.0 · Loader
 -- El unico script que se pega en el juego.
 -- Descarga las partes desde GitHub raw y las ejecuta en orden.
 -- ============================================================
 
-local VERSION = "v14.3.4"
+local VERSION = "v14.4.0"
 local TAG = VERSION
 local REF = TAG
 
@@ -75,6 +75,7 @@ local ORDER = {
     "core/10_utils.lua",
     "visuals/20_filters.lua",
     "visuals/25_slowmo.lua",
+    "visuals/26_whiteworld.lua",
     "actors/30_fun.lua",
     "actors/32_bodycolor.lua",
     "actors/36_clones.lua",

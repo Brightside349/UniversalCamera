@@ -8,6 +8,7 @@ $files = @(
     "core/00_config.lua",
     "core/10_utils.lua",
     "core/05_persistence.lua",
+    "visuals/26_whiteworld.lua",
     "props/45_props.lua",
     "props/46_propsanim.lua",
     "props/47_modelswap.lua",

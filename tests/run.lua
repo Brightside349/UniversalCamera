@@ -198,9 +198,15 @@ function UDim2.fromScale(x, y) return setmetatable({ X = x, Y = y }, UDim2) end
 
 local function enumGroup(name, values)
     local group = {}
+    local items = {}
     for index, value in ipairs(values) do
-        group[value] = setmetatable({ Name = value, Value = index, EnumType = name }, { __typeof = "EnumItem" })
+        local item = setmetatable({ Name = value, Value = index, EnumType = name }, { __typeof = "EnumItem" })
+        group[value] = item
+        items[index] = item
     end
+    -- v14.4: el mundo blanco recorre Enum.Material:GetEnumItems() al pintar
+    -- el terreno material por material.
+    function group.GetEnumItems() return items end
     return group
 end
 
@@ -311,6 +317,9 @@ local function newInstance(className)
     -- Señales basicas de instancia (el HUD vigila PlayerGui/RageUI).
     props.ChildAdded = Signal.new()
     props.ChildRemoved = Signal.new()
+    -- v14.4: el mundo blanco repinta lo que entra por streaming.
+    props.DescendantAdded = Signal.new()
+    props.DescendantRemoving = Signal.new()
     props._changed = {}
     props.Archivable = true
     if className == "Part" or className == "MeshPart" then
@@ -382,6 +391,23 @@ local function setParent(self, parent)
     if parent then
         table.insert(parent._children, self)
         if parent.ChildAdded then parent.ChildAdded:Fire(self) end
+        -- v14.4: DescendantAdded sube por toda la cadena de ancestros y, al
+        -- reparentar un modelo, también avisa de lo que ya traía dentro
+        -- (como hace Roblox).
+        local signals = {}
+        local node = parent
+        while node do
+            local added = node.DescendantAdded
+            if added then signals[#signals + 1] = added end
+            node = rawget(node, "_parent")
+        end
+        if #signals > 0 then
+            local list = { self }
+            for _, descendant in ipairs(self:GetDescendants()) do list[#list + 1] = descendant end
+            for _, inst in ipairs(list) do
+                for _, signal in ipairs(signals) do signal:Fire(inst) end
+            end
+        end
     end
 end
 
@@ -675,6 +701,10 @@ local testPlayers = {}
 
 local Players = newInstance("Player")
 Players.Name = "Players"
+-- v14.4: el mundo blanco se conecta a PlayerAdded para registrar los
+-- personajes que vayan entrando.
+Players.PlayerAdded = Signal.new()
+Players.PlayerRemoving = Signal.new()
 function Players:GetPlayers()
     return { testPlayers[1], testPlayers[2] }
 end
@@ -1085,6 +1115,7 @@ local LOAD_ORDER = {
     "core/00_config.lua",
     "core/10_utils.lua",
     "core/05_persistence.lua",
+    "visuals/26_whiteworld.lua",
     "props/45_props.lua",
     "props/46_propsanim.lua",
     "props/47_modelswap.lua",
@@ -2360,6 +2391,293 @@ test("el modelo se puede vestir sobre otro jugador solo en tu cliente", function
         mine:Destroy()
         model:Destroy()
     end)
+end)
+
+-- ============================================================
+-- MUNDO BLANCO (v14.4)
+-- El mapa se pinta de blanco plano y los jugadores de negro, con marcados
+-- para conservar estructuras. Todo es local: al apagar, cada propiedad
+-- vuelve a su valor original.
+-- ============================================================
+print("\n== Mundo blanco ==")
+
+local function whiteWorldScene()
+    local city = newInstance("Model")
+    city.Name = "Ciudad"
+    city.Parent = workspace
+
+    local building = newInstance("Model")
+    building.Name = "Edificio"
+    building.Parent = city
+
+    local wall = newInstance("Part")
+    wall.Name = "Pared"
+    wall.Color = Color3.new(0.5, 0.25, 0.125)
+    wall.Material = Enum.Material.Wood
+    wall.Reflectance = 0.4
+    wall.Parent = building
+
+    local poster = newInstance("Decal")
+    poster.Name = "Cartel"
+    poster.Transparency = 0
+    poster.Parent = wall
+
+    local invisible = newInstance("Part")
+    invisible.Name = "Hitbox"
+    invisible.Transparency = 1
+    invisible.Parent = building
+
+    local prop = newInstance("Part")
+    prop.Name = "UCam_Prop_1"
+    prop.Color = Color3.new(0, 1, 0)
+    prop.Parent = workspace
+
+    local clone = newInstance("Model")
+    clone.Name = "UCam_Clone_1"
+    clone.Parent = workspace
+
+    local head = newInstance("Part")
+    head.Name = "Head"
+    head.Parent = clone
+
+    local face = newInstance("Decal")
+    face.Name = "face"
+    face.Transparency = 0
+    face.Parent = head
+
+    local torso = newInstance("Part")
+    torso.Name = "Torso"
+    torso.Parent = clone
+
+    local humanoid = newInstance("Humanoid")
+    humanoid.Parent = clone
+
+    local shirt = newInstance("Shirt")
+    shirt.Name = "Shirt"
+    shirt.ShirtTemplate = "rbxassetid://1234"
+    shirt.Parent = clone
+
+    return {
+        city = city, building = building, wall = wall, poster = poster,
+        invisible = invisible, prop = prop, clone = clone, head = head,
+        face = face, torso = torso, humanoid = humanoid, shirt = shirt,
+    }
+end
+
+local function destroyScene(s)
+    s.city:Destroy()
+    s.prop:Destroy()
+    s.clone:Destroy()
+end
+
+--- Aisla el estado del mundo blanco por prueba: al salir se quitan los
+--- marcados, se apaga el modo (que restaura todo) y se devuelven las
+--- opciones a como estaban.
+local function withWhiteWorld(body)
+    local W = UCam.WhiteWorld
+    local saved = {
+        KeepFaces = W.KeepFaces, HideDetails = W.HideDetails, HideNames = W.HideNames,
+        FlatLight = W.FlatLight, Sky = W.Sky, IncludeLocal = W.IncludeLocal,
+        IncludeOthers = W.IncludeOthers, IncludeClones = W.IncludeClones,
+        FogDistance = W.FogDistance, PickScope = W.PickScope, PickMode = W.PickMode,
+    }
+    local ok, err = pcall(body)
+    UCam.whiteWorldClearMarks()
+    UCam.whiteWorldStop()
+    for field, value in pairs(saved) do W[field] = value end
+    if not ok then error(err, 2) end
+end
+
+test("pinta el mapa de blanco y los personajes de negro", function()
+    withWhiteWorld(function()
+        truthy(UCam.whiteWorldStart(), "arranca")
+        local s = whiteWorldScene()
+
+        eq(UCam.whiteWorldResolveTarget(s.wall), "world", "una pared es mundo")
+        eq(UCam.whiteWorldResolveTarget(s.prop), "skip", "los props de UCam no se tocan")
+        eq(UCam.whiteWorldResolveTarget(s.torso), "silhouette", "los clones son silueta")
+        eq(UCam.whiteWorldResolveTarget(workspace.CurrentCamera), "skip", "la camara no se pinta")
+        eq(UCam.whiteWorldResolveTarget(UCam.player.Character), "silhouette", "tu personaje es silueta")
+
+        near(s.wall.Color.R, 1, 1e-6, "la pared queda blanca")
+        near(s.wall.Color.G, 1, 1e-6, "verde")
+        near(s.wall.Color.B, 1, 1e-6, "azul")
+        eq(s.wall.Material, Enum.Material.Neon, "material plano")
+        near(s.wall.Reflectance, 0, 1e-6, "sin reflejos")
+
+        near(s.torso.Color.R, 0, 1e-6, "el clon queda negro")
+        near(s.torso.Color.G, 0, 1e-6, "negro verde")
+        eq(s.torso.Material, Enum.Material.Neon, "silueta plana")
+
+        eq(s.invisible.Transparency, 1, "las partes invisibles no se tocan")
+        eq(s.invisible.Material, Enum.Material.Plastic, "el hitbox conserva su material")
+        near(s.prop.Color.G, 1, 1e-6, "los props conservan su color")
+        eq(s.prop.Material, Enum.Material.Plastic, "y su material")
+
+        eq(s.poster.Transparency, 1, "los carteles del mapa se ocultan")
+        eq(s.face.Transparency, 0, "la cara de la silueta se conserva")
+        eq(s.shirt.ShirtTemplate, "", "la ropa no tapa la silueta negra")
+
+        eq(s.humanoid.DisplayDistanceType, Enum.HumanoidDisplayDistanceType.None, "nombres ocultos")
+        eq(s.humanoid.HealthDisplayType, Enum.HumanoidHealthDisplayType.AlwaysOff, "barras de vida ocultas")
+
+        local box = workspace.CurrentCamera:FindFirstChild("UCam_WhiteVoid")
+        truthy(box, "fondo blanco colgado de la camara")
+        eq(box.Material, Enum.Material.Neon, "fondo plano")
+        near(box.Size.X, 2048, 1e-6, "tamano del fondo")
+        eq(box.Parent, workspace.CurrentCamera, "solo existe en tu cliente")
+
+        -- Los hijos de la camara no heredan su CFrame: RenderStepped recentra
+        -- la caja para que el vacio blanco viaje contigo por el mapa.
+        local cam = workspace.CurrentCamera
+        local savedCFrame = cam.CFrame
+        cam.CFrame = CFrame.new(500, 20, -300)
+        fireStepped(0.016)
+        near(box.CFrame.Position.X, 500, 1e-6, "el fondo sigue a la camara")
+        near(box.CFrame.Position.Z, -300, 1e-6, "en los tres ejes")
+        cam.CFrame = savedCFrame
+        fireStepped(0.016)
+
+        local status = UCam.whiteWorldStatus()
+        eq(status.enabled, true, "estado activo")
+        truthy(status.total > 0, "cuenta las instancias del mapa")
+
+        destroyScene(s)
+    end)
+end)
+
+test("las opciones de cara, detalles y nombres cambian lo que se oculta", function()
+    withWhiteWorld(function()
+        UCam.whiteWorldStart()
+        local W = UCam.WhiteWorld
+        local s = whiteWorldScene()
+        eq(s.face.Transparency, 0, "con KeepFaces la cara sigue ahi")
+        eq(s.poster.Transparency, 1, "y los detalles del mapa se ocultan")
+
+        W.KeepFaces = false
+        UCam.whiteWorldRefresh()
+        eq(s.face.Transparency, 1, "sin KeepFaces la cara tambien se oculta")
+
+        W.HideDetails = false
+        UCam.whiteWorldRefresh()
+        eq(s.poster.Transparency, 0, "con detalles visibles el cartel vuelve")
+        eq(s.face.Transparency, 0, "y la cara tambien")
+        eq(s.shirt.ShirtTemplate, "rbxassetid://1234", "y la ropa tambien")
+
+        W.HideNames = false
+        UCam.whiteWorldRefresh()
+        eq(s.humanoid.DisplayDistanceType, Enum.HumanoidDisplayDistanceType.Viewer, "los nombres vuelven")
+
+        W.IncludeClones = false
+        UCam.whiteWorldRefresh()
+        eq(UCam.whiteWorldResolveTarget(s.torso), "skip", "los clones se pueden excluir")
+        near(s.torso.Color.R, 1, 1e-6, "y vuelven a su color")
+
+        W.IncludeClones = true
+
+        W.FlatLight = false
+        UCam.whiteWorldRefresh()
+        near(UCam.Lighting.Ambient.R, 0.5, 1e-6, "sin luz plana vuelve la luz del juego")
+        eq(UCam.Lighting.GlobalShadows, true, "y sus sombras")
+        W.FlatLight = true
+        UCam.whiteWorldRefresh()
+        near(UCam.Lighting.Ambient.R, 1, 1e-6, "la luz plana vuelve")
+        eq(UCam.Lighting.GlobalShadows, false, "sombras apagadas")
+
+        W.FogDistance = 500
+        UCam.whiteWorldApplyLighting()
+        near(UCam.Lighting.FogEnd, 500, 1e-6, "la niebla blanca se aplica")
+        near(UCam.Lighting.FogColor.R, 1, 1e-6, "y es del color del mundo")
+        W.FogDistance = 0
+        UCam.whiteWorldApplyLighting()
+        near(UCam.Lighting.FogEnd, 100000, 1e-6, "con 0 vuelve la niebla del juego")
+
+        destroyScene(s)
+    end)
+end)
+
+test("los marcados conservan estructuras y se pueden quitar", function()
+    withWhiteWorld(function()
+        UCam.whiteWorldStart()
+        local s = whiteWorldScene()
+        near(s.wall.Color.R, 1, 1e-6, "la pared empieza blanca")
+
+        local ok, label = UCam.whiteWorldMark(s.building, "Normal")
+        truthy(ok, tostring(label))
+        eq(label, "Edificio", "devuelve el nombre marcado")
+        eq(#UCam.WhiteWorld.Marks, 1, "un marcado")
+        eq(UCam.whiteWorldResolveTarget(s.wall), "skip", "el marcado Normal se hereda")
+        near(s.wall.Color.R, 0.5, 1e-6, "la pared recupera su color")
+        eq(s.wall.Material, Enum.Material.Wood, "y su material")
+        eq(s.poster.Transparency, 0, "y su cartel")
+        eq(UCam.getWhiteWorldMarksList()[1], "1. Edificio · Normal", "etiqueta de la lista")
+
+        UCam.whiteWorldMark(s.building, "Negro")
+        eq(#UCam.WhiteWorld.Marks, 1, "cambiar de modo no duplica el marcado")
+        eq(UCam.whiteWorldResolveTarget(s.wall), "silhouette", "Negro gana sobre el mundo")
+        near(s.wall.Color.R, 0, 1e-6, "la pared se vuelve negra")
+
+        UCam.whiteWorldMark(s.building, "Negro")
+        eq(#UCam.WhiteWorld.Marks, 0, "marcar otra vez con el mismo modo deshace")
+        eq(UCam.whiteWorldResolveTarget(s.wall), "world", "vuelve a ser mundo")
+        near(s.wall.Color.R, 1, 1e-6, "y se repinta de blanco")
+        eq(UCam.getWhiteWorldMarksList()[1], "(ninguno)", "lista vacia")
+
+        -- Lo que entra por streaming despues del marcado tambien lo hereda.
+        UCam.whiteWorldMark(s.building, "Negro")
+        local late = newInstance("Part")
+        late.Name = "Techo"
+        late.Parent = s.building
+        near(late.Color.R, 0, 1e-6, "lo nuevo dentro del marcado se pinta igual")
+
+        eq(UCam.whiteWorldRemoveMark(1), true, "quitar por indice")
+        eq(#UCam.WhiteWorld.Marks, 0, "sin marcados")
+        eq(UCam.whiteWorldRemoveMark(1), false, "quitar lo que no existe falla claro")
+
+        destroyScene(s)
+    end)
+end)
+
+test("el alcance del clic elige que se marca", function()
+    withWhiteWorld(function()
+        local s = whiteWorldScene()
+        eq(UCam.whiteWorldPickTarget(s.wall, "Solo la parte"), s.wall, "solo la parte")
+        eq(UCam.whiteWorldPickTarget(s.wall, "Primer modelo"), s.building, "primer modelo")
+        eq(UCam.whiteWorldPickTarget(s.wall, "Modelo raiz"), s.city, "modelo raiz")
+        eq(UCam.whiteWorldPickTarget(s.wall, nil), s.building, "por defecto el primer modelo")
+        eq(UCam.whiteWorldPickTarget(nil, nil), nil, "sin instancia no hay objetivo")
+        destroyScene(s)
+    end)
+end)
+
+test("al apagar vuelve el mapa original y ya no se pinta nada", function()
+    local s
+    withWhiteWorld(function()
+        UCam.whiteWorldStart()
+        s = whiteWorldScene()
+        near(s.wall.Color.R, 1, 1e-6, "pared blanca mientras dura el modo")
+    end)
+
+    eq(UCam.WhiteWorld.Enabled, false, "modo apagado")
+    near(s.wall.Color.R, 0.5, 1e-6, "la pared recupera su color")
+    near(s.wall.Color.G, 0.25, 1e-6, "verde original")
+    eq(s.wall.Material, Enum.Material.Wood, "y su material")
+    near(s.wall.Reflectance, 0.4, 1e-6, "y su reflejo")
+    eq(s.poster.Transparency, 0, "el cartel vuelve")
+    eq(s.shirt.ShirtTemplate, "rbxassetid://1234", "y la ropa del personaje")
+    eq(s.humanoid.DisplayDistanceType, Enum.HumanoidDisplayDistanceType.Viewer, "los nombres vuelven")
+    near(s.prop.Color.G, 1, 1e-6, "los props nunca se tocaron")
+    eq(next(UCam.WhiteWorld._snapshot), nil, "sin snapshots colgando")
+    eq(workspace.CurrentCamera:FindFirstChild("UCam_WhiteVoid"), nil, "el fondo blanco se retira")
+    eq(UCam.whiteWorldRefresh(), false, "repintar con el modo apagado no hace nada")
+
+    local fresh = newInstance("Part")
+    fresh.Name = "Nueva"
+    fresh.Color = Color3.new(0.2, 0.2, 0.2)
+    fresh.Parent = workspace
+    near(fresh.Color.R, 0.2, 1e-6, "con el modo apagado no se pinta lo nuevo")
+    fresh:Destroy()
+    destroyScene(s)
 end)
 
 -- ============================================================

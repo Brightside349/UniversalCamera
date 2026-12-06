@@ -15,7 +15,7 @@
 --         UCam.SunRays, UCam.Vignette, UCam.Shake, UCam.FovPulse,
 --         UCam.Spectate, UCam.CameraTransition, UCam.AutoFocusDOF,
 --         UCam.AutoCycle, UCam.UIRefs, UCam.AutoHUD, UCam.LookAtLock,
---         UCam.GreenScreen, UCam.OriginalLighting, UCam.LightingTweaks,
+--         UCam.GreenScreen, UCam.WhiteWorld, UCam.OriginalLighting, UCam.LightingTweaks,
 --         UCam.PathVisualizer, UCam.Fun, UCam.Filters, UCam.CustomFilters,
 --         UCam.customEditing, UCam.customFilterLiveApplied,
 --         UCam.MAX_CUSTOM_FILTERS, UCam.BLOOM_EFFECT_NAME,
@@ -707,6 +707,49 @@ UCam.GreenScreen = {
     AvoidSpawns     = true,
     _spawnCache     = nil,
     _spawnCacheAt   = 0,
+}
+
+-- ============================================================
+-- v14.4: MUNDO BLANCO (siluetas) — estilo "white void" de los edits.
+-- Todo el entorno del mapa se ve blanco y los personajes se ven como
+-- siluetas negras; lo que elijas con un clic puede quedarse en negro o
+-- con su aspecto original. Es un pintado local con snapshot: al apagar
+-- se restaura cada instancia. El runtime vive en visuals/26_whiteworld.
+-- ============================================================
+UCam.WhiteWorld = {
+    Enabled         = false,
+    WorldColor      = Color3.fromRGB(255, 255, 255),
+    SilhouetteColor = Color3.fromRGB(0, 0, 0),
+    KeepFaces       = true,   -- conservar la cara (los ojos) en las siluetas
+    HideDetails     = true,   -- decals, texturas, partículas y letreros del mapa
+    FlatLight       = true,   -- luz plana + apaga los efectos del juego
+    Sky             = true,   -- fondo blanco infinito colgado de la cámara
+    HideNames       = true,   -- nametags y barras de vida
+    IncludeLocal    = true,   -- tu personaje en negro
+    IncludeOthers   = true,   -- los demás jugadores en negro
+    IncludeClones   = true,   -- los clones de UCam en negro
+    FogDistance     = 0,      -- niebla blanca (0 = apagada, deja la del juego)
+    PickMode        = false,  -- clic izq. = negro, clic der. = aspecto normal
+    PickScope       = "Primer modelo",
+    PickScopes      = { "Primer modelo", "Solo la parte", "Modelo raíz" },
+    BatchSize       = 400,    -- instancias por frame en los barridos
+    Marks           = {},     -- { inst, path, mode, label } de la sesión
+    _snapshot       = setmetatable({}, { __mode = "k" }),   -- [Instance] = originales
+    _characters     = setmetatable({}, { __mode = "k" }),   -- [Model] = "local"|"other"
+    _marksByInst    = setmetatable({}, { __mode = "k" }),   -- [Instance] = registro
+    _postEffects    = setmetatable({}, { __mode = "k" }),   -- [Effect] = Enabled/Gravity
+    _terrain        = nil,    -- [EnumItem] = color original del terreno
+    _terrainWater   = nil,
+    _lightSnapshot  = nil,
+    _box            = nil,    -- caja blanca infinita
+    _hoverBox       = nil,    -- SelectionBox del modo selección
+    _hoverTarget    = nil,
+    _token          = 0,      -- aborta barridos al apagar
+    _queue          = {},
+    _sweeping       = false,
+    _restoring      = false,
+    _painted        = 0,
+    _total          = 0,
 }
 
 UCam.OriginalLighting = {

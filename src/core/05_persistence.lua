@@ -159,6 +159,16 @@ local SCHEMA = {
     LookAtLock = { HeightOffset = nil, Smoothing = nil },
     Guides = { Enabled = nil, Type = nil, Opacity = nil },
 
+    -- v14.4: mundo blanco. Enabled no se guarda (repintar el mapa entero
+    -- al cargar sería una sorpresa) y los marcados son de sesión: apuntan
+    -- a instancias que no existen entre partidas.
+    WhiteWorld = {
+        KeepFaces = nil, HideDetails = nil, FlatLight = nil, Sky = nil,
+        HideNames = nil, IncludeLocal = nil, IncludeOthers = nil,
+        IncludeClones = nil, FogDistance = nil, PickScope = nil,
+        WorldColor = colorSchema, SilhouetteColor = colorSchema,
+    },
+
     -- Lighting
     LightingTweaks = {
         ClockTime = nil, ExposureCompensation = nil,
