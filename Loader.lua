@@ -4,7 +4,7 @@
 -- Descarga las partes desde GitHub raw y las ejecuta en orden.
 -- ============================================================
 
-local VERSION = "v14.6.0"
+local VERSION = "v14.7.0"
 local TAG = VERSION
 local REF = TAG
 

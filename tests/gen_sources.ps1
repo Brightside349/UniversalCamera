@@ -21,6 +21,7 @@ $files = @(
     "emotes/amy.lua",
     "emotes/sonic.lua",
     "emotes/knuckles.lua",
+    "emotes/cream.lua",
     "actors/37_emotes.lua"
 )
 

@@ -342,16 +342,24 @@ UCam.Emotes = {
     -- "asset" = AnimationId por el Animator, solo en experiencias
     -- autorizadas por el dueño del asset.
     Source       = "local",
+    -- Target = nombre de otro jugador para bailar sobre el (solo en tu
+    -- cliente); nil = tu personaje. Se elige en la pestaña Emotes.
+    Target       = nil,
     Dances       = {
         Amy      = { Pack = "emotes/amy.lua",      AnimationId = "rbxassetid://100087556277798" },
         Sonic    = { Pack = "emotes/sonic.lua",    AnimationId = "rbxassetid://105029386873522" },
         Knuckles = { Pack = "emotes/knuckles.lua" },
+        -- Rat Dance real (asset 119386711855761) adaptado al rig de Cream.
+        Cream    = { Pack = "emotes/cream.lua" },
     },
     _track     = nil,
     _anim      = nil,
     _character = nil,
     _mode      = nil,
     _match     = nil,
+    _key       = nil,
+    _restore   = nil,
+    _targetName = nil,
     _preparing = false,
 }
 

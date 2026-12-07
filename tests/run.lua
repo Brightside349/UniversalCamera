@@ -1606,7 +1606,9 @@ local PACK_GOLDEN = {
     Amy      = { pack = "emotes/amy.lua",      poses = 49, frames = 301 },
     Sonic    = { pack = "emotes/sonic.lua",    poses = 52, frames = 314 },
     Knuckles = { pack = "emotes/knuckles.lua", poses = 28, frames = 314 },
+    Cream    = { pack = "emotes/cream.lua",    poses = 23, frames = 163 },
 }
+local PACK_COUNT = 4
 
 local function withPackBase(body)
     local oldBase, oldFallback = UCam.BASE, UCam.FALLBACK_BASE
@@ -1715,7 +1717,7 @@ local function withDanceCharacter(rig, body)
     if not ok then error(err, 2) end
 end
 
-test("los tres bailes del repo decodifican con las medidas del export", function()
+test("los bailes del repo decodifican con las medidas del export", function()
     withPackBase(function()
         local codec = UCam.EmoteCodec
         codec.release()
@@ -1730,9 +1732,9 @@ test("los tres bailes del repo decodifican con las medidas del export", function
             eq(#clip.names, want.poses, key .. " nombres de pose")
             eq(clip.stride > 6, true, key .. " cada cuadro tiene su bloque por pose")
         end
-        eq(HttpLog.calls - calls, 3, "una peticion por baile")
-        eq(codec.prepared().prepared, 3, "los tres en memoria")
-        eq(codec.prepared().total, 3, "tres bailes configurados")
+        eq(HttpLog.calls - calls, PACK_COUNT, "una peticion por baile")
+        eq(codec.prepared().prepared, PACK_COUNT, "todos en memoria")
+        eq(codec.prepared().total, PACK_COUNT, "todos los bailes configurados traen pack")
         codec.release()
         eq(codec.prepared().prepared, 0, "release suelta los clips")
     end)
@@ -1820,7 +1822,7 @@ test("la cache evita re-descargar y release la suelta", function()
         local first = codec.clipFor("Amy", "emotes/amy.lua")
         eq(HttpLog.calls - calls, 1, "la primera vez descarga")
         eq(codec.prepared().prepared, 1, "uno preparado")
-        eq(codec.prepared().total, 3, "tres bailes configurados")
+        eq(codec.prepared().total, PACK_COUNT, "bailes configurados")
         local second = codec.clipFor("Amy", "emotes/amy.lua")
         eq(HttpLog.calls - calls, 1, "la segunda vez usa la cache")
         eq(second, first, "el clip en cache es el mismo")
@@ -3056,6 +3058,32 @@ test("el mundo blanco pinta UnionOperation y restaura mas de 400 instancias sin 
         eq(next(UCam.WhiteWorld._snapshot), nil, "sin snapshots residuales")
         holder:Destroy()
     end)
+end)
+
+test("al apagar se retira un SurfaceAppearance plano que se quedo huerfano", function()
+    local part, holder
+    withWhiteWorld(function()
+        UCam.whiteWorldStart()
+        holder = newInstance("Model")
+        holder.Name = "MapaSoloSA"
+        holder.Parent = workspace
+        part = newInstance("MeshPart")
+        part.Name = "RocaHuerfana"
+        part.MeshId = "rbxassetid://4242"
+        part.Color = Color3.new(0.25, 0.5, 0.75)
+        part.Parent = holder
+        truthy(part:FindFirstChild("UCam_FlatSA"),
+            "el mesh con textura cocida recibe el SurfaceAppearance plano")
+
+        -- Se pierde el registro (streaming, o algo pintado mientras el modo se
+        -- apagaba): antes el plano se quedaba pegado y la malla se veia plana
+        -- del color del modo, sin su textura, para siempre.
+        UCam.WhiteWorld._snapshot[part] = nil
+    end)
+
+    eq(part:FindFirstChild("UCam_FlatSA"), nil, "el plano huerfano se retira al apagar")
+    eq(next(UCam.WhiteWorld._snapshot), nil, "sin snapshots residuales")
+    holder:Destroy()
 end)
 
 test("siluetas independientes pintan personajes con color y ojos sin tocar el mapa", function()

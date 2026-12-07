@@ -59,6 +59,67 @@ function UCam.build_emotes(Window)
     })
 
     -- ============================================================
+    -- OTROS JUGADORES
+    -- Motor6D.Transform no se replica: escribir el baile en el rig de otro
+    -- jugador solo se ve en tu cliente.
+    -- ============================================================
+    Tab:CreateSection("Bailar en otro jugador (solo tú lo ves)")
+    Tab:CreateParagraph({
+        Title = "Baile local sobre otros",
+        Content = "Elige a quién le quieres ver el baile: tú o cualquier jugador de la partida. Se escribe en las articulaciones de ese personaje en tu cliente, así que los demás siguen viendo su animación normal. Se reengancha solo si el juego rehace el modelo (por ejemplo al cambiarte de personaje con el panel).",
+    })
+
+    local SELF_OPTION = "Yo (mi personaje)"
+    local function playerOptions()
+        local options = { SELF_OPTION }
+        for _, player in ipairs(game:GetService("Players"):GetPlayers()) do
+            if player ~= UCam.player then
+                table.insert(options, player.Name)
+            end
+        end
+        return options
+    end
+
+    local function currentOptionLabel()
+        if type(E.Target) == "string" and E.Target ~= "" then
+            return E.Target
+        end
+        return SELF_OPTION
+    end
+
+    local targetDropdown = Tab:CreateDropdown({
+        Name = "Bailar en",
+        Options = playerOptions(),
+        CurrentOption = { currentOptionLabel() },
+        MultipleOptions = false,
+        Flag = "UCamEmoteTarget",
+        Callback = function(options)
+            local value = UCam.resolveDropdownValue(options)
+            if not value then return end
+            local wasPlaying = UCam.EmoteDriver.isRunning() or E._track ~= nil
+            E.Target = (value == SELF_OPTION) and nil or value
+            if wasPlaying then
+                local ok, msg = UCam.playEmote()
+                if not ok then
+                    UCam.notify("Emotes", msg, 4)
+                end
+            end
+        end,
+    })
+
+    Tab:CreateButton({
+        Name = "🔄 Actualizar lista de jugadores",
+        Callback = function()
+            local options = playerOptions()
+            if targetDropdown and type(targetDropdown.Refresh) == "function" then
+                targetDropdown:Refresh(options)
+                targetDropdown:Set(currentOptionLabel())
+            end
+            UCam.notify("Emotes", ("Jugadores disponibles: %d."):format(#options - 1), 3)
+        end,
+    })
+
+    -- ============================================================
     -- COMPORTAMIENTO
     -- ============================================================
     Tab:CreateSection("Comportamiento")
@@ -125,6 +186,7 @@ function UCam.build_emotes(Window)
             end
             UCam.notify("Emotes", table.concat({
                 ("Personaje: %s"):format(status.character or "no detectado"),
+                ("Bailando en: %s"):format(status.target or "tu personaje"),
                 ("Reproduciendo: %s · modo %s"):format(status.playing and "sí" or "no", status.mode or "—"),
                 ("Articulaciones: %s"):format(joints),
                 ("Clip: %s s · %s fps · %s cuadros"):format(
@@ -188,7 +250,7 @@ function UCam.build_emotes(Window)
     Tab:CreateSection("Personajes con baile")
     Tab:CreateParagraph({
         Title = "Bailes cargados",
-        Content = "Amy, Sonic y Knuckles. El personaje se detecta por el atributo \"Character\" del modelo (el mismo que usa el Animate del juego); si el juego no lo marca, se acepta el nombre del modelo cuando coincide.",
+        Content = "Amy, Sonic, Knuckles y Cream. El personaje se detecta por el atributo \"Character\" del modelo (el mismo que usa el Animate del juego); si el juego no lo marca, se acepta el nombre del modelo cuando coincide.",
     })
     Tab:CreateDropdown({
         Name = "Origen del baile",
