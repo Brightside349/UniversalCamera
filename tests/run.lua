@@ -285,6 +285,7 @@ local INSTANCE_PROPS = {}
 local CLASS_BASES = {
     Part = { "BasePart", "PVInstance" },
     MeshPart = { "BasePart", "PVInstance" },
+    UnionOperation = { "PartOperation", "BasePart", "PVInstance" },
     Model = { "PVInstance" },
     Humanoid = {},
     Motor6D = { "JointInstance" },
@@ -302,6 +303,13 @@ local CLASS_BASES = {
     BillboardGui = { "LayerCollector", "GuiBase2d" },
     BindableEvent = {},
     Decal = {},
+    Texture = {},
+    SurfaceAppearance = {},
+    PointLight = { "Light" },
+    SpotLight = { "Light" },
+    SurfaceLight = { "Light" },
+    ParticleEmitter = {},
+    Beam = {},
     Accessory = {},
     Tool = {},
     Sound = {},
@@ -332,7 +340,7 @@ local function newInstance(className)
     props.DescendantRemoving = Signal.new()
     props._changed = {}
     props.Archivable = true
-    if className == "Part" or className == "MeshPart" then
+    if className == "Part" or className == "MeshPart" or className == "UnionOperation" then
         props.CFrame = CFrame.new()
         props.Size = Vector3.new(1, 1, 1)
         props.Color = Color3.new(1, 1, 1)
@@ -347,6 +355,12 @@ local function newInstance(className)
         props.Shape = Enum.PartType.Block
         props.Position = Vector3.new()
         props.LocalTransparencyModifier = 0
+        if className == "UnionOperation" then
+            props.UsePartColor = false
+        end
+    elseif className == "PointLight" or className == "SpotLight" or className == "SurfaceLight"
+        or className == "ParticleEmitter" or className == "Beam" then
+        props.Enabled = true
     elseif className == "Decal" or className == "Texture" then
         props.Transparency = 0
         props.LocalTransparencyModifier = 0
@@ -2715,7 +2729,7 @@ test("pinta el mapa de blanco y los personajes de negro", function()
         near(s.wall.Reflectance, 0, 1e-6, "sin reflejos")
         eq(s.wall.MaterialVariant, "", "el MaterialVariant pintaba encima del blanco")
         eq(s.pilar.TextureID, "", "y la textura del mesh encima del color")
-        eq(s.sa.ColorMap, "", "el ColorMap del pilar tambien se vacia")
+        eq(s.sa.Parent, nil, "el SurfaceAppearance del pilar se desengancha")
         near(s.pilar.Color.R, 1, 1e-6, "el pilar con textura tambien se pinta")
         local flat = s.baked:FindFirstChildOfClass("SurfaceAppearance")
         truthy(flat, "al mesh con textura cocida se le inserta un SurfaceAppearance")
@@ -2781,7 +2795,7 @@ test("las opciones de cara, detalles y nombres cambian lo que se oculta", functi
         UCam.whiteWorldRefresh()
         eq(s.poster.Transparency, 0, "con detalles visibles el cartel vuelve")
         eq(s.face.Transparency, 0, "y la cara tambien")
-        eq(s.sa.ColorMap, "", "las texturas del mapa se vacian igual: son la pintura, no un detalle")
+        eq(s.sa.Parent, nil, "las texturas del mapa se retiran igual: son la pintura, no un detalle")
         eq(s.shirt.ShirtTemplate, "", "y la ropa de la silueta tambien")
 
         W.KeepFaces = true
@@ -2913,6 +2927,7 @@ test("al apagar vuelve el mapa original y ya no se pinta nada", function()
     eq(s.poster.Transparency, 0, "el cartel vuelve")
     eq(s.wall.MaterialVariant, "VariantePared", "el MaterialVariant vuelve")
     eq(s.pilar.TextureID, "rbxassetid://777", "y la textura del mesh tambien")
+    eq(s.sa.Parent, s.pilar, "el SurfaceAppearance se reengancha")
     eq(s.sa.ColorMap, "rbxassetid://555", "el ColorMap vuelve")
     eq(s.baked:FindFirstChildOfClass("SurfaceAppearance"), nil, "el SurfaceAppearance insertado se retira")
     eq(s.shirt.ShirtTemplate, "rbxassetid://1234", "y la ropa del personaje")
@@ -2929,6 +2944,226 @@ test("al apagar vuelve el mapa original y ya no se pinta nada", function()
     near(fresh.Color.R, 0.2, 1e-6, "con el modo apagado no se pinta lo nuevo")
     fresh:Destroy()
     destroyScene(s)
+end)
+
+test("la caja de croma apaga lamparas cercanas, partes CanQuery=false y soporta modo total", function()
+    local G = UCam.GreenScreen
+    local saved = {
+        Enabled = G.Enabled, BoxMode = G.BoxMode, BoxDepth = G.BoxDepth,
+        Follow = G.Follow, HideMap = G.HideMap, HideAllMap = G.HideAllMap,
+        Transparency = G.Transparency,
+    }
+    local root = localCharacter:FindFirstChild("HumanoidRootPart")
+    local start = root.CFrame
+    root.CFrame = CFrame.new(0, 5, 0)
+
+    local lantern = newInstance("Part")
+    lantern.Name = "Lantern"
+    lantern.CanQuery = false
+    lantern.CanCollide = false
+    lantern.Transparency = 0
+    lantern.Size = Vector3.new(2, 4, 2)
+    lantern.CFrame = CFrame.new(5, 8, 5)
+    lantern.Parent = workspace
+
+    local lightIn = newInstance("PointLight")
+    lightIn.Enabled = true
+    lightIn.Parent = lantern
+
+    local nearOutside = newInstance("Part")
+    nearOutside.Name = "NearLamp"
+    nearOutside.CanQuery = false
+    nearOutside.Transparency = 1
+    nearOutside.Size = Vector3.new(2, 2, 2)
+    nearOutside.CFrame = CFrame.new(60, 10, 0)
+    nearOutside.Parent = workspace
+
+    local lightNear = newInstance("PointLight")
+    lightNear.Enabled = true
+    lightNear.Parent = nearOutside
+
+    local farAway = newInstance("Part")
+    farAway.Name = "FarBuilding"
+    farAway.Size = Vector3.new(8, 10, 8)
+    farAway.CFrame = CFrame.new(400, 10, 400)
+    farAway.Parent = workspace
+
+    G.Enabled = true
+    G.BoxMode = true
+    G.BoxDepth = 60
+    G.Follow = false
+    G.HideMap = true
+    G.HideAllMap = false
+    G.Transparency = 0
+    UCam.updateGreenScreen()
+
+    eq(lantern.LocalTransparencyModifier, 1, "la lampara CanQuery=false de dentro se oculta")
+    eq(lightIn.Enabled, false, "la luz de dentro se apaga")
+    eq(lightNear.Enabled, false, "la luz cercana fuera de la pared tambien se apaga")
+    eq(farAway.LocalTransparencyModifier, 0, "sin modo total lo lejano no se toca")
+
+    G.HideAllMap = true
+    UCam.restoreGreenScreenMap()
+    UCam.updateGreenScreen()
+    eq(farAway.LocalTransparencyModifier, 1, "con modo total se oculta todo el mapa")
+
+    G.Enabled = false
+    UCam.destroyGreenScreen()
+    eq(lantern.LocalTransparencyModifier, 0, "la lampara vuelve al apagar")
+    eq(lightIn.Enabled, true, "la luz de dentro vuelve")
+    eq(lightNear.Enabled, true, "la luz cercana vuelve")
+    eq(farAway.LocalTransparencyModifier, 0, "lo lejano vuelve al apagar")
+
+    lantern:Destroy()
+    nearOutside:Destroy()
+    farAway:Destroy()
+    root.CFrame = start
+    for k, v in pairs(saved) do G[k] = v end
+end)
+
+test("el mundo blanco pinta UnionOperation y restaura mas de 400 instancias sin cortes", function()
+    withWhiteWorld(function()
+        local holder = newInstance("Model")
+        holder.Name = "MapaGrande"
+        holder.Parent = workspace
+
+        local union = newInstance("UnionOperation")
+        union.Name = "Arco"
+        union.Color = Color3.new(0.8, 0.2, 0.2)
+        union.UsePartColor = false
+        union.Parent = holder
+
+        local parts = {}
+        for i = 1, 900 do
+            local p = newInstance("Part")
+            p.Name = "Bloque_" .. i
+            p.Color = Color3.new(0.3, 0.6, 0.9)
+            p.Parent = holder
+            parts[i] = p
+        end
+
+        UCam.whiteWorldStart()
+        eq(union.UsePartColor, true, "activa UsePartColor en UnionOperation")
+        near(union.Color.R, 1, 1e-6, "pinta UnionOperation de blanco")
+        near(parts[900].Color.R, 1, 1e-6, "pinta mas alla de 400 partes")
+
+        UCam.whiteWorldStop()
+        eq(union.UsePartColor, false, "restaura UsePartColor en UnionOperation")
+        near(union.Color.R, 0.8, 1e-6, "restaura color de UnionOperation")
+        for i = 1, 900 do
+            near(parts[i].Color.R, 0.3, 1e-6, "restaura bloque #" .. i)
+        end
+        eq(next(UCam.WhiteWorld._snapshot), nil, "sin snapshots residuales")
+        holder:Destroy()
+    end)
+end)
+
+test("siluetas independientes pintan personajes con color y ojos sin tocar el mapa", function()
+    local CS = UCam.CharSilhouette
+    local saved = {
+        Enabled = CS.Enabled, Color = CS.Color, Flat = CS.Flat,
+        KeepFaces = CS.KeepFaces, HideNames = CS.HideNames,
+        IncludeLocal = CS.IncludeLocal, IncludeOthers = CS.IncludeOthers,
+        IncludeClones = CS.IncludeClones, TargetPlayer = CS.TargetPlayer,
+    }
+
+    local mapWall = newInstance("Part")
+    mapWall.Name = "ParedMapa"
+    mapWall.Color = Color3.new(0.4, 0.7, 0.2)
+    mapWall.Parent = workspace
+
+    local clone = newInstance("Model")
+    clone.Name = "UCam_Clone_CS"
+    clone.Parent = workspace
+
+    local cloneTorso = newInstance("Part")
+    cloneTorso.Name = "Torso"
+    cloneTorso.Color = Color3.new(0.2, 0.4, 0.8)
+    cloneTorso.Parent = clone
+
+    local eyesModel = newInstance("Model")
+    eyesModel.Name = "eyes"
+    eyesModel.Parent = clone
+
+    local leye = newInstance("MeshPart")
+    leye.Name = "Leye"
+    leye.Color = Color3.new(1, 1, 1)
+    leye.Parent = eyesModel
+
+    local eyeDecal = newInstance("Decal")
+    eyeDecal.Name = "Pupil"
+    eyeDecal.Transparency = 0
+    eyeDecal.Parent = leye
+
+    local shirt = newInstance("Shirt")
+    shirt.ShirtTemplate = "rbxassetid://999"
+    shirt.Parent = clone
+
+    local myHead = localCharacter:FindFirstChild("Head")
+    local savedMyHeadT = myHead.Transparency
+    myHead.Transparency = 0
+    local otherHead = otherCharacter:FindFirstChild("Head")
+    local savedOtherHeadT = otherHead.Transparency
+    otherHead.Transparency = 0
+
+    CS.Color = Color3.fromRGB(200, 30, 50)
+    CS.Flat = true
+    CS.KeepFaces = true
+    CS.IncludeLocal = true
+    CS.IncludeOthers = true
+    CS.IncludeClones = true
+    CS.TargetPlayer = "Todos"
+    UCam.charSilhouetteStart()
+
+    -- Mapa intacto
+    near(mapWall.Color.G, 0.7, 1e-6, "el mapa no se toca")
+    -- Clones y personajes pintados
+    near(cloneTorso.Color.R, 200 / 255, 1e-6, "clon pintado del color elegido")
+    eq(cloneTorso.Material, Enum.Material.Neon, "acabado Neon plano")
+    eq(shirt.ShirtTemplate, "", "la ropa no tapa la silueta")
+    near(myHead.Color.R, 200 / 255, 1e-6, "mi personaje pintado")
+    near(otherHead.Color.R, 200 / 255, 1e-6, "otros jugadores pintados")
+    -- Ojos y pupilas dentro de sub-modelo "eyes" conservados
+    near(leye.Color.R, 1, 1e-6, "los ojos dentro de sub-modelo siguen blancos")
+    eq(eyeDecal.Transparency, 0, "las pupilas siguen visibles")
+
+    -- Ocultar ojos y pupilas
+    CS.KeepFaces = false
+    UCam.charSilhouetteRefresh()
+    near(leye.Color.R, 200 / 255, 1e-6, "sin KeepFaces los ojos tambien se pintan")
+    eq(eyeDecal.Transparency, 1, "y las pupilas se ocultan")
+
+    -- Volver a mostrar ojos y filtrar solo un jugador (excluir mi personaje)
+    CS.KeepFaces = true
+    CS.IncludeLocal = false
+    CS.TargetPlayer = testPlayers[2].Name
+    UCam.charSilhouetteRefresh()
+    near(leye.Color.R, 1, 1e-6, "los ojos vuelven al activar KeepFaces")
+    near(myHead.Color.R, 1, 1e-6, "mi personaje excluido vuelve a su color")
+    near(otherHead.Color.R, 200 / 255, 1e-6, "el jugador elegido sigue pintado")
+
+    -- Coexistencia con Mundo blanco
+    withWhiteWorld(function()
+        UCam.whiteWorldStart()
+        near(mapWall.Color.R, 1, 1e-6, "mundo blanco pinta el mapa")
+        near(otherHead.Color.R, 200 / 255, 1e-6, "siluetas independientes mantienen su color")
+    end)
+    near(mapWall.Color.G, 0.7, 1e-6, "al apagar mundo blanco el mapa vuelve")
+    near(otherHead.Color.R, 200 / 255, 1e-6, "y las siluetas independientes siguen activas")
+
+    UCam.charSilhouetteStop()
+    near(cloneTorso.Color.B, 0.8, 1e-6, "el clon vuelve a su color original")
+    eq(shirt.ShirtTemplate, "rbxassetid://999", "la ropa vuelve")
+    near(leye.Color.R, 1, 1e-6, "los ojos quedan normales")
+    near(otherHead.Color.R, 1, 1e-6, "el otro jugador vuelve a su color original")
+    eq(next(UCam.CharSilhouette._snapshot), nil, "sin snapshots residuales de siluetas")
+
+    myHead.Transparency = savedMyHeadT
+    otherHead.Transparency = savedOtherHeadT
+
+    clone:Destroy()
+    mapWall:Destroy()
+    for k, v in pairs(saved) do CS[k] = v end
 end)
 
 -- ============================================================

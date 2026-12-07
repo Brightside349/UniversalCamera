@@ -46,6 +46,7 @@ function UCam.Unload()
         -- v14.4: devolver el mapa a su aspecto original (puede tardar un
         -- instante en mapas grandes: la restauración va por lotes).
         if UCam.whiteWorldStop then pcall(UCam.whiteWorldStop) end
+        if UCam.charSilhouetteStop then pcall(UCam.charSilhouetteStop) end
         if UCam.destroyLetterbox then UCam.destroyLetterbox() end
         if UCam.destroyVignetteGui then UCam.destroyVignetteGui() end
         if UCam.destroyCustomSky then UCam.destroyCustomSky() end

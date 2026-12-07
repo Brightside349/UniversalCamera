@@ -214,10 +214,16 @@ function UCam.build_estudio(Window)
         Range = { 0, 0.95 }, Increment = 0.05,
         CurrentValue = G.Transparency,
         Callback = function(v)
+            local wasOpaque = (G.Transparency or 0) <= 0.01
             G.Transparency = v
             if G.Enabled then
                 for _, part in ipairs(G.Parts or {}) do
                     pcall(function() part.Transparency = v end)
+                end
+                local isOpaque = v <= 0.01
+                if G.BoxMode and G.HideMap ~= false and G.HideAllMap and wasOpaque ~= isOpaque then
+                    UCam.restoreGreenScreenMap()
+                    applyGreenScreen()
                 end
             end
         end,
@@ -315,7 +321,7 @@ function UCam.build_estudio(Window)
     })
     Tab:CreateToggle({
         Name = "Ocultar el mapa dentro de la caja",
-        Desc = "Quita edificios, columnas y carteles que queden dentro para que el croma salga limpio. Los jugadores siguen visibles y el mapa vuelve al apagar la caja.",
+        Desc = "Quita edificios, columnas, lámparas y carteles que queden dentro para que el croma salga limpio. Los jugadores siguen visibles y el mapa vuelve al apagar la caja.",
         CurrentValue = G.HideMap ~= false,
         Callback = function(v)
             G.HideMap = v
@@ -327,6 +333,17 @@ function UCam.build_estudio(Window)
                 UCam.restoreGreenScreenMap()
                 UCam.notify("Estudio", "Mapa visible de nuevo dentro de la caja.")
             end
+        end,
+    })
+    Tab:CreateToggle({
+        Name = "Ocultar todo el mapa (modo total)",
+        Desc = "Oculta todo el mapa alrededor aunque te muevas rápido o haya luces lejanas (solo con transparencia en 0).",
+        CurrentValue = G.HideAllMap == true,
+        Callback = function(v)
+            G.HideAllMap = v
+            if not G.BoxMode or not G.Enabled or G.HideMap == false then return end
+            UCam.restoreGreenScreenMap()
+            applyGreenScreen()
         end,
     })
     Tab:CreateToggle({
@@ -605,4 +622,150 @@ function UCam.build_estudio(Window)
         end,
     })
     refreshMarks()
+
+    -- ============================================================
+    -- v14.6: SILUETAS DE PERSONAJES (INDEPENDIENTE)
+    -- ============================================================
+    local CS = UCam.CharSilhouette
+    local csColorPresets = {
+        ["Negro"]   = Color3.fromRGB(0, 0, 0),
+        ["Blanco"]  = Color3.fromRGB(255, 255, 255),
+        ["Rojo"]    = Color3.fromRGB(220, 40, 40),
+        ["Azul"]    = Color3.fromRGB(40, 120, 255),
+        ["Verde"]   = Color3.fromRGB(40, 210, 100),
+        ["Morado"]  = Color3.fromRGB(160, 60, 240),
+    }
+    local csPresetDropdown, csColorPicker, csPlayersDropdown
+
+    local function csPresetName(color)
+        for name, preset in pairs(csColorPresets) do
+            if math.abs(preset.R - color.R) < 0.01
+                and math.abs(preset.G - color.G) < 0.01
+                and math.abs(preset.B - color.B) < 0.01 then
+                return name
+            end
+        end
+        return "Personalizado"
+    end
+
+    local function repaintCS()
+        if CS.Enabled then UCam.charSilhouetteRefresh() end
+    end
+
+    local function refreshCSPlayers()
+        if not csPlayersDropdown or not UCam.getCharSilhouettePlayerList then return end
+        pcall(function() csPlayersDropdown:Refresh(UCam.getCharSilhouettePlayerList()) end)
+    end
+    CS._onPlayersChanged = refreshCSPlayers
+
+    Tab:CreateSection("Siluetas de personajes (independiente)")
+    Tab:CreateParagraph({
+        Title = "Personajes negros o de color sin Mundo blanco",
+        Content = "Pinta tu personaje, otros jugadores o clones de negro o cualquier color, eligiendo si conservar sus ojos y pupilas, sin cambiar ni ocultar el mapa.",
+    })
+    Tab:CreateToggle({
+        Name = "Activar siluetas de personajes",
+        CurrentValue = CS.Enabled,
+        Callback = function(v)
+            if v then
+                UCam.charSilhouetteStart()
+                UCam.notify("Estudio", "Siluetas de personajes activas.")
+            else
+                UCam.charSilhouetteStop()
+                UCam.notify("Estudio", "Personajes restaurados a su aspecto normal.")
+            end
+        end,
+    })
+    csPresetDropdown = Tab:CreateDropdown({
+        Name = "Color rápido",
+        Options = { "Negro", "Blanco", "Rojo", "Azul", "Verde", "Morado", "Personalizado" },
+        CurrentOption = { csPresetName(CS.Color) },
+        MultipleOptions = false,
+        Callback = function(o)
+            local v = UCam.resolveDropdownValue(o)
+            local color = v and csColorPresets[v]
+            if not color then return end
+            CS.Color = color
+            if csColorPicker and csColorPicker.Color ~= color then
+                csColorPicker:Set(color)
+            end
+            repaintCS()
+        end,
+    })
+    csColorPicker = Tab:CreateColorPicker({
+        Name = "Color de la silueta",
+        Color = CS.Color,
+        Callback = function(c)
+            CS.Color = c
+            if csPresetDropdown then
+                local preset = csPresetName(c)
+                if csPresetDropdown.CurrentOption ~= preset then
+                    csPresetDropdown:Set(preset)
+                end
+            end
+            repaintCS()
+        end,
+    })
+    Tab:CreateToggle({
+        Name = "Acabado plano sin sombras (Neon)",
+        Desc = "Activo = silueta plana (Neon). Apagado = conserva el sombreado del mapa.",
+        CurrentValue = CS.Flat ~= false,
+        Callback = function(v) CS.Flat = v; repaintCS() end,
+    })
+    Tab:CreateToggle({
+        Name = "Ver ojos y pupilas (cara)",
+        Desc = "Conserva los ojos y pupilas visibles sobre la silueta. Apágalo para silueta completa sin ojos.",
+        CurrentValue = CS.KeepFaces ~= false,
+        Callback = function(v) CS.KeepFaces = v; repaintCS() end,
+    })
+    Tab:CreateToggle({
+        Name = "Ocultar nombres y barras de vida",
+        CurrentValue = CS.HideNames == true,
+        Callback = function(v) CS.HideNames = v; repaintCS() end,
+    })
+    Tab:CreateToggle({
+        Name = "Mi personaje",
+        CurrentValue = CS.IncludeLocal ~= false,
+        Callback = function(v) CS.IncludeLocal = v; repaintCS() end,
+    })
+    Tab:CreateToggle({
+        Name = "Otros jugadores",
+        CurrentValue = CS.IncludeOthers ~= false,
+        Callback = function(v) CS.IncludeOthers = v; repaintCS() end,
+    })
+    csPlayersDropdown = Tab:CreateDropdown({
+        Name = "Qué otros jugadores",
+        Desc = "Elige 'Todos' para pintar a todos los demás o selecciona un jugador específico.",
+        Options = UCam.getCharSilhouettePlayerList(),
+        CurrentOption = { CS.TargetPlayer or "Todos" },
+        MultipleOptions = false,
+        Callback = function(o)
+            local v = UCam.resolveDropdownValue(o) or "Todos"
+            CS.TargetPlayer = v
+            repaintCS()
+        end,
+    })
+    Tab:CreateButton({
+        Name = "🔄 Actualizar lista de jugadores",
+        Callback = function()
+            refreshCSPlayers()
+            UCam.notify("Estudio", "Lista de jugadores actualizada.")
+        end,
+    })
+    Tab:CreateToggle({
+        Name = "Clones de UCam",
+        CurrentValue = CS.IncludeClones ~= false,
+        Callback = function(v) CS.IncludeClones = v; repaintCS() end,
+    })
+    Tab:CreateButton({
+        Name = "🔄 Reaplicar siluetas",
+        Desc = "Útil si algún jugador cambió de personaje o skin.",
+        Callback = function()
+            if not UCam.charSilhouetteRefresh() then
+                UCam.notify("Estudio", "Activa 'Activar siluetas de personajes' primero.", 3)
+            else
+                UCam.notify("Estudio", "Siluetas reaplicadas.", 3)
+            end
+        end,
+    })
 end

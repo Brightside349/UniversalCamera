@@ -35,7 +35,8 @@
 --   whiteWorldClearMarks
 -- ============================================================
 local UCam = _G.UCam
-local W = UCam.WhiteWorld
+local W  = UCam.WhiteWorld
+local CS = UCam.CharSilhouette
 
 local FLAT_MATERIAL  = Enum.Material.Neon
 local SKY_BOX_NAME   = "UCam_WhiteVoid"
@@ -44,43 +45,91 @@ local FLAT_SA_NAME   = "UCam_FlatSA"
 local SKY_BOX_SIZE   = 2048
 local PICK_DISTANCE  = 2000
 local EFFECT_RECHECK = 1
-local DETAIL_CLASSES = { "ParticleEmitter", "Beam", "Trail", "Fire", "Smoke", "Sparkles", "SurfaceGui", "BillboardGui" }
+local DETAIL_CLASSES = { "ParticleEmitter", "Beam", "Trail", "Fire", "Smoke", "Sparkles", "SurfaceGui", "BillboardGui", "Highlight" }
 local LIGHT_FIELDS   = { "Ambient", "OutdoorAmbient", "Brightness", "GlobalShadows", "ShadowSoftness", "ExposureCompensation", "FogColor", "FogStart", "FogEnd" }
-local PART_FIELDS    = { "Color", "Material", "Reflectance", "TextureID", "MaterialVariant" }
+local PART_FIELDS    = { "Color", "Material", "Reflectance", "TextureID", "MaterialVariant", "UsePartColor" }
+local ORDERED_PART_RESTORE = { "Material", "UsePartColor", "Color", "Reflectance", "MaterialVariant", "TextureID" }
 
 -- ============================================================
--- SNAPSHOT / RESTAURACION
+-- SNAPSHOT / RESTAURACION (compartido por Mundo blanco y Siluetas)
 -- ============================================================
-local function saveOriginals(inst, fields)
-    local record = W._snapshot[inst]
+local function saveOriginalsIn(snapshot, inst, fields)
+    local record = snapshot[inst]
     if record then return record end
     record = {}
     for _, field in ipairs(fields) do
         local ok, value = pcall(function() return inst[field] end)
         if ok then record[field] = value end
     end
-    W._snapshot[inst] = record
+    snapshot[inst] = record
     return record
 end
 
-local function restoreInstance(inst)
-    local record = W._snapshot[inst]
-    if not record then return false end
-    for field, value in pairs(record) do
-        pcall(function() inst[field] = value end)
+local function restoreInstanceFrom(snapshot, detachedSA, inst)
+    local record = snapshot[inst]
+    local restored = false
+    if record then
+        -- Material debe restaurarse ANTES que MaterialVariant (Neon rechaza
+        -- variantes de otros materiales) y UsePartColor junto a Color.
+        local handled = {}
+        for _, field in ipairs(ORDERED_PART_RESTORE) do
+            local value = record[field]
+            if value ~= nil then
+                pcall(function() inst[field] = value end)
+                handled[field] = true
+            end
+        end
+        for field, value in pairs(record) do
+            if not handled[field] then
+                pcall(function() inst[field] = value end)
+            end
+        end
+        snapshot[inst] = nil
+        restored = true
     end
-    W._snapshot[inst] = nil
     -- El SurfaceAppearance plano que se le inserta a los meshes con textura
-    -- cocida se retira junto con las propiedades de la parte.
-    if inst:IsA("MeshPart") then
+    -- cocida se retira antes de re-enganchar el SurfaceAppearance original.
+    if inst and inst:IsA("MeshPart") then
         local flat = inst:FindFirstChild(FLAT_SA_NAME)
         if flat then pcall(function() flat:Destroy() end) end
     end
-    return true
+    if detachedSA then
+        if detachedSA[inst] ~= nil then
+            local origParent = detachedSA[inst]
+            detachedSA[inst] = nil
+            if origParent and origParent.Parent then
+                local flat = origParent:FindFirstChild(FLAT_SA_NAME)
+                if flat then pcall(function() flat:Destroy() end) end
+                pcall(function() inst.Parent = origParent end)
+            end
+            restored = true
+        elseif inst and inst:IsA("MeshPart") then
+            for sa, origParent in pairs(detachedSA) do
+                if origParent == inst then
+                    detachedSA[sa] = nil
+                    pcall(function() sa.Parent = origParent end)
+                    restored = true
+                end
+            end
+        end
+    end
+    return restored
+end
+
+local function saveOriginals(inst, fields)
+    return saveOriginalsIn(W._snapshot, inst, fields)
+end
+
+local function restoreInstance(inst)
+    return restoreInstanceFrom(W._snapshot, W._detachedSA, inst)
 end
 
 local function isUCamName(name)
     return type(name) == "string" and name:sub(1, 4) == "UCam"
+end
+
+local function isCloneName(name)
+    return type(name) == "string" and name:sub(1, 10) == "UCam_Clone"
 end
 
 --- Ruta completa de una instancia (Workspace.Ciudad.Edificio).
@@ -111,6 +160,27 @@ local function refreshCharacters()
         end
     end
     W._characters = chars
+    if CS then CS._characters = chars end
+end
+
+local function charSilhouetteOwnsModel(model)
+    if not CS or not CS.Enabled or not model then return false end
+    if isCloneName(model.Name) then
+        return CS.IncludeClones == true
+    end
+    local mine = UCam.player and UCam.player.Character
+    if model == mine then
+        return CS.IncludeLocal == true
+    end
+    if not CS.IncludeOthers then return false end
+    for _, player in ipairs(UCam.Players:GetPlayers()) do
+        if player ~= UCam.player and player.Character == model then
+            local targetName = CS.TargetPlayer
+            if not targetName or targetName == "Todos" then return true end
+            return player.Name == targetName
+        end
+    end
+    return false
 end
 
 --- Devuelve "world" (blanco), "silhouette" (negro) o "skip" (no tocar).
@@ -124,7 +194,8 @@ function UCam.whiteWorldResolveTarget(inst)
         if isUCamName(node.Name) then
             -- Los clones son copias de jugadores: silueta como ellos.
             -- Props, marca de agua y pantalla de croma se quedan intactos.
-            if tostring(node.Name):sub(1, 10) == "UCam_Clone" then
+            if isCloneName(node.Name) then
+                if charSilhouetteOwnsModel(node) then return "skip" end
                 return W.IncludeClones and "silhouette" or "skip"
             end
             return "skip"
@@ -135,6 +206,7 @@ function UCam.whiteWorldResolveTarget(inst)
         end
         local kind = W._characters[node]
         if kind then
+            if charSilhouetteOwnsModel(node) then return "skip" end
             if kind == "local" then return W.IncludeLocal and "silhouette" or "skip" end
             return W.IncludeOthers and "silhouette" or "skip"
         end
@@ -147,7 +219,8 @@ end
 local function isFace(decal)
     local name = tostring(decal.Name):lower()
     if name:find("face", 1, true) or name:find("cara", 1, true)
-        or name:find("eye", 1, true) or name:find("ojo", 1, true) then
+        or name:find("eye", 1, true) or name:find("ojo", 1, true)
+        or name:find("pupil", 1, true) then
         return true
     end
     local holder = decal.Parent
@@ -164,16 +237,23 @@ local function isDynamicHeadFace(inst)
     return ok and controls ~= nil
 end
 
---- En los modelos tipo Sonic/Knuckles los ojos no son un decal: son partes
--- sueltas (eye1, eye2, REye, LEye...) unidas a la cabeza con Motor6D, cada
--- una con su malla y su pupila. Se conservan intactas dentro de la
--- silueta para que los ojos se vean normales.
+--- En los modelos tipo Sonic/Knuckles/MetalSonic/Blaze los ojos pueden ser
+-- partes sueltas (eye1, eye2, REye, LEye...) o un sub-modelo (eyes, pupils)
+-- dentro del personaje. Se sube hasta el modelo raiz del personaje para no
+-- confundir el nombre de usuario del jugador con una parte de ojo.
 local function isEyeOrChild(inst)
     local node = inst
-    while node and not node:IsA("Model") do
+    while node and node ~= workspace do
+        if W._characters[node] ~= nil or isUCamName(node.Name) then
+            break
+        end
+        if node:IsA("Model") and node:FindFirstChildOfClass("Humanoid") then
+            break
+        end
         local name = tostring(node.Name):lower()
         if name:find("eye", 1, true) or name:find("ojo", 1, true)
-            or name:find("pupil", 1, true) then
+            or name:find("pupil", 1, true) or name:find("iris", 1, true)
+            or name:find("sclera", 1, true) or name:find("blink", 1, true) then
             return true
         end
         node = node.Parent
@@ -181,15 +261,15 @@ local function isEyeOrChild(inst)
     return false
 end
 
-local function setEnabled(inst, value)
-    local record = saveOriginals(inst, { "Enabled" })
+local function setEnabled(inst, value, snapshot)
+    local record = saveOriginalsIn(snapshot or W._snapshot, inst, { "Enabled" })
     if record.Enabled == value then return false end
     inst.Enabled = value
     return true
 end
 
-local function hideDecal(inst)
-    local record = saveOriginals(inst, { "Transparency" })
+local function hideDecal(inst, snapshot)
+    local record = saveOriginalsIn(snapshot or W._snapshot, inst, { "Transparency" })
     if record.Transparency == 1 then return false end
     inst.Transparency = 1
     return true
@@ -200,50 +280,86 @@ end
 -- seguiria viendose con su aspecto original. Un SurfaceAppearance vacio
 -- gana sobre la textura cocida y deja pintar con el color plano del modo.
 local function ensureFlatSurface(part)
-    if not part:IsA("MeshPart") then return end
+    if not part or not part:IsA("MeshPart") then return end
     local ok, meshId = pcall(function() return part.MeshId end)
-    if not ok or not meshId or meshId == "" then return end
+    if not ok or not meshId or meshId == "" then
+        -- Si tiene TextureID aunque MeshId no este expuesto, igualmente vale
+        -- cubrirlo si no trae otro SurfaceAppearance.
+        local okTex, texId = pcall(function() return part.TextureID end)
+        if not okTex or not texId or texId == "" then return end
+    end
     if part:FindFirstChildOfClass("SurfaceAppearance") then return end
     local sa = Instance.new("SurfaceAppearance")
     sa.Name = FLAT_SA_NAME
     sa.Parent = part
 end
 
-local function paintPart(part, color)
+local function paintPartWith(snapshot, part, color, material, forceFlatSA)
     -- Las partes invisibles del juego (hitboxes, triggers) no se pintan:
     -- volverlas opacas revelaria geometria que el mapa esconde a proposito.
     if (part.Transparency or 0) >= 1 then return false end
-    local record = saveOriginals(part, PART_FIELDS)
+    local record = saveOriginalsIn(snapshot, part, PART_FIELDS)
+    -- En UnionOperation / IntersectOperation con UsePartColor = false, Roblox
+    -- ignora part.Color hasta activar UsePartColor = true.
+    if record.UsePartColor ~= nil and not record.UsePartColor then
+        pcall(function() part.UsePartColor = true end)
+    end
     part.Color = color
-    part.Material = FLAT_MATERIAL
+    if material then
+        part.Material = material
+    elseif record.Material then
+        part.Material = record.Material
+    end
     if record.Reflectance and record.Reflectance ~= 0 then part.Reflectance = 0 end
     -- El MaterialVariant pinta por encima del Color/Material normales y la
     -- textura del MeshPart por encima de todo: sin vaciarlos, la parte
     -- conserva el aspecto del mapa aunque Color diga blanco.
     if record.MaterialVariant and record.MaterialVariant ~= "" then
-        part.MaterialVariant = ""
+        pcall(function() part.MaterialVariant = "" end)
     end
     if record.TextureID and record.TextureID ~= "" then
-        part.TextureID = ""
+        pcall(function() part.TextureID = "" end)
     end
-    ensureFlatSurface(part)
+    if forceFlatSA ~= false then
+        ensureFlatSurface(part)
+    end
     return true
 end
 
-local function clearMeshTextures(inst)
-    local fields = {}
-    if inst:IsA("SurfaceAppearance") then
-        fields = { "ColorMap", "NormalMap", "RoughnessMap", "MetalnessMap" }
-    else
-        fields = { "TextureId" }
+local function paintPart(part, color)
+    return paintPartWith(W._snapshot, part, color, FLAT_MATERIAL, true)
+end
+
+--- En clientes reales de Roblox, SurfaceAppearance.ColorMap es de solo lectura
+-- (requiere permiso Plugin). Para quitar su textura sin lanzar error ni perder
+-- el objeto, se desengancha temporalmente (Parent = nil) guardando una
+-- referencia fuerte en detachedSA, y se inserta UCam_FlatSA en el MeshPart.
+local function detachSurfaceAppearance(detachedSA, inst)
+    if isUCamName(inst.Name) then return false end
+    local parent = inst.Parent
+    if not parent then return false end
+    if detachedSA[inst] == nil then
+        detachedSA[inst] = parent
     end
-    local record = saveOriginals(inst, fields)
+    pcall(function() inst.Parent = nil end)
+    if parent:IsA("MeshPart") then
+        ensureFlatSurface(parent)
+    end
+    return true
+end
+
+local function clearMeshTexturesIn(snapshot, detachedSA, inst)
+    if inst:IsA("SurfaceAppearance") then
+        return detachSurfaceAppearance(detachedSA, inst)
+    end
+    local record = saveOriginalsIn(snapshot, inst, { "TextureId", "VertexColor" })
     local changed = false
-    for _, field in ipairs(fields) do
-        if record[field] and record[field] ~= "" then
-            inst[field] = ""
-            changed = true
-        end
+    if record.TextureId and record.TextureId ~= "" then
+        pcall(function() inst.TextureId = "" end)
+        changed = true
+    end
+    if record.VertexColor ~= nil then
+        pcall(function() inst.VertexColor = Vector3.new(1, 1, 1) end)
     end
     return changed
 end
@@ -252,17 +368,17 @@ end
 -- la silueta negra seguiría mostrando la camisa y los pantalones del jugador.
 local CLOTHING_FIELDS = { Shirt = "ShirtTemplate", Pants = "PantsTemplate", ShirtGraphic = "Graphic" }
 
-local function clearClothing(inst)
+local function clearClothingIn(snapshot, inst)
     local field = CLOTHING_FIELDS[inst.ClassName]
     if not field then return false end
-    local record = saveOriginals(inst, { field })
+    local record = saveOriginalsIn(snapshot, inst, { field })
     if not record[field] or record[field] == "" then return false end
-    inst[field] = ""
+    pcall(function() inst[field] = "" end)
     return true
 end
 
-local function hideNames(inst)
-    local record = saveOriginals(inst, { "DisplayDistanceType", "HealthDisplayType" })
+local function hideNamesIn(snapshot, inst)
+    local record = saveOriginalsIn(snapshot, inst, { "DisplayDistanceType", "HealthDisplayType" })
     local changed = false
     if record.DisplayDistanceType ~= Enum.HumanoidDisplayDistanceType.None then
         inst.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
@@ -285,7 +401,17 @@ local setPostEffectState
 local function applyTo(inst)
     if not inst or not inst.Parent then return false end
     local target = UCam.whiteWorldResolveTarget(inst)
-    if target == "skip" then return restoreInstance(inst) end
+    if target == "skip" then
+        -- Si la instancia pertenece a Siluetas independientes, no tocarla.
+        if CS and CS.Enabled then
+            local node = inst
+            while node and node ~= workspace do
+                if charSilhouetteOwnsModel(node) then return false end
+                node = node.Parent
+            end
+        end
+        return restoreInstance(inst)
+    end
 
     local color = (target == "silhouette") and W.SilhouetteColor or W.WorldColor
 
@@ -316,19 +442,19 @@ local function applyTo(inst)
             return restoreInstance(inst)
         end
         -- El ColorMap/TextureId es la pintura de la parte, no un "detalle":
-        -- se vacia siempre, si no el mapa seguiria con su color original
+        -- se retira siempre, si no el mapa seguiria con su color original
         -- aunque el Color diga blanco. "Ocultar detalles" solo gobierna
         -- decals, particulas y letreros.
-        return clearMeshTextures(inst)
+        return clearMeshTexturesIn(W._snapshot, W._detachedSA, inst)
     end
     if CLOTHING_FIELDS[inst.ClassName] then
         -- La ropa dibuja su plantilla encima del cuerpo: una silueta negra
         -- con camisa visible no es silueta, asi que se vacia siempre.
-        return clearClothing(inst)
+        return clearClothingIn(W._snapshot, inst)
     end
     if inst:IsA("Humanoid") then
         if not W.HideNames then return restoreInstance(inst) end
-        return hideNames(inst)
+        return hideNamesIn(W._snapshot, inst)
     end
     if inst:IsA("PointLight") or inst:IsA("SpotLight") or inst:IsA("SurfaceLight") then
         if not W.FlatLight then return restoreInstance(inst) end
@@ -584,9 +710,35 @@ local function enqueue(job)
     pump()
 end
 
+local function shouldRestoreDetachedWW(sa, origParent)
+    local target = UCam.whiteWorldResolveTarget(origParent)
+    if target == "skip" then return true end
+    if target == "silhouette" and W.KeepFaces and (isEyeOrChild(origParent) or isDynamicHeadFace(sa)) then
+        return true
+    end
+    return false
+end
+
+local function reattachWWDetached(root)
+    if not W._detachedSA then return end
+    local toRestore = {}
+    for sa, origParent in pairs(W._detachedSA) do
+        if origParent and origParent.Parent then
+            local matchRoot = (root == nil) or (origParent == root) or origParent:IsDescendantOf(root)
+            if matchRoot and shouldRestoreDetachedWW(sa, origParent) then
+                toRestore[#toRestore + 1] = sa
+            end
+        end
+    end
+    for _, sa in ipairs(toRestore) do
+        restoreInstanceFrom(W._snapshot, W._detachedSA, sa)
+    end
+end
+
 local function enqueueSubtree(root)
     enqueue(function()
         if not W.Enabled or not root.Parent then return end
+        reattachWWDetached(root)
         local list = { root }
         for _, desc in ipairs(root:GetDescendants()) do list[#list + 1] = desc end
         runSweep(list)
@@ -601,6 +753,7 @@ function UCam.whiteWorldRefresh()
     applyLighting()
     ensureSkyBox()
     enqueue(function()
+        reattachWWDetached(nil)
         local list = workspace:GetDescendants()
         W._total = #list
         local painted = runSweep(list)
@@ -881,26 +1034,63 @@ function UCam.whiteWorldStop()
     W.PickMode = false
     destroyHoverBox()
     destroySkyBox()
-    if not wasEnabled and next(W._snapshot) == nil then return false end
+    if not wasEnabled and next(W._snapshot) == nil and next(W._detachedSA) == nil then
+        return false
+    end
 
     W._token = W._token + 1
     table.clear(W._queue)
     W._restoring = true
-    task.spawn(function()
-        local count, step = 0, 0
-        for inst in pairs(W._snapshot) do
-            restoreInstance(inst)
-            count = count + 1
-            step = step + 1
-            if step >= W.BatchSize then
-                step = 0
-                task.wait()
-            end
+
+    -- Copiar las claves ANTES de ceder con task.wait(): borrar claves de una
+    -- tabla debil mientras se itera con pairs() + GC corta el bucle en 400
+    -- items y deja el resto del mapa blanco.
+    local keys = {}
+    for inst in pairs(W._snapshot) do
+        keys[#keys + 1] = inst
+    end
+    local saKeys = {}
+    if W._detachedSA then
+        for sa in pairs(W._detachedSA) do
+            saKeys[#saKeys + 1] = sa
         end
-        restoreTerrain()
-        restoreLighting()
+    end
+
+    task.spawn(function()
+        local count = 0
+        local ok, err = pcall(function()
+            local step = 0
+            for i = 1, #saKeys do
+                if restoreInstance(saKeys[i]) then
+                    count = count + 1
+                end
+                step = step + 1
+                if step >= W.BatchSize then
+                    step = 0
+                    task.wait()
+                end
+            end
+            for i = 1, #keys do
+                if restoreInstance(keys[i]) then
+                    count = count + 1
+                end
+                step = step + 1
+                if step >= W.BatchSize then
+                    step = 0
+                    task.wait()
+                end
+            end
+            restoreTerrain()
+            restoreLighting()
+        end)
         W._painted = 0
         W._restoring = false
+        if not ok then
+            warn("[UCam] Mundo blanco: restauracion fallo: " .. tostring(err))
+        end
+        if CS and CS.Enabled and UCam.charSilhouetteRefresh then
+            pcall(UCam.charSilhouetteRefresh)
+        end
         UCam.notify("Estudio", ("Mapa restaurado (%d instancias)."):format(count), 4)
     end)
     return true
@@ -927,17 +1117,251 @@ function UCam.whiteWorldStatus()
 end
 
 -- ============================================================
+-- v14.6: SILUETAS DE PERSONAJES INDEPENDIENTES
+-- ============================================================
+local function charSilhouetteFindOwnerModel(inst)
+    local node = inst
+    while node and node ~= workspace do
+        if isCloneName(node.Name) then return node end
+        if W._characters[node] ~= nil then return node end
+        node = node.Parent
+    end
+    return nil
+end
+
+local function charSilhouetteShouldKeepSA(sa, origParent)
+    local owner = charSilhouetteFindOwnerModel(origParent)
+    if not owner or not charSilhouetteOwnsModel(owner) then return true end
+    if CS.KeepFaces and (isEyeOrChild(origParent) or isDynamicHeadFace(sa)) then
+        return true
+    end
+    return false
+end
+
+local function charSilhouetteRestoreInst(inst)
+    return restoreInstanceFrom(CS._snapshot, CS._detachedSA, inst)
+end
+
+local function charSilhouetteApplyInst(inst)
+    if not inst or not inst.Parent then return false end
+    if isUCamName(inst.Name) and not isCloneName(inst.Name) then return false end
+
+    local owner = charSilhouetteFindOwnerModel(inst)
+    if not owner or not charSilhouetteOwnsModel(owner) then
+        return charSilhouetteRestoreInst(inst)
+    end
+
+    if CS.KeepFaces and isEyeOrChild(inst) then
+        return charSilhouetteRestoreInst(inst)
+    end
+
+    if inst:IsA("BasePart") then
+        local mat = CS.Flat and FLAT_MATERIAL or nil
+        return paintPartWith(CS._snapshot, inst, CS.Color, mat, true)
+    end
+    if inst:IsA("Decal") or inst:IsA("Texture") then
+        if CS.KeepFaces and isFace(inst) then
+            return charSilhouetteRestoreInst(inst)
+        end
+        return hideDecal(inst, CS._snapshot)
+    end
+    if inst:IsA("SurfaceAppearance") or inst:IsA("SpecialMesh") then
+        if CS.KeepFaces and inst:IsA("SurfaceAppearance") and isDynamicHeadFace(inst) then
+            return charSilhouetteRestoreInst(inst)
+        end
+        return clearMeshTexturesIn(CS._snapshot, CS._detachedSA, inst)
+    end
+    if CLOTHING_FIELDS[inst.ClassName] then
+        return clearClothingIn(CS._snapshot, inst)
+    end
+    if inst:IsA("Humanoid") then
+        if not CS.HideNames then return charSilhouetteRestoreInst(inst) end
+        return hideNamesIn(CS._snapshot, inst)
+    end
+    return false
+end
+
+local function collectTargetModels()
+    local models = {}
+    local seen = {}
+    local function addModel(m)
+        if m and m.Parent and not seen[m] then
+            seen[m] = true
+            models[#models + 1] = m
+        end
+    end
+    if UCam.player and UCam.player.Character then
+        addModel(UCam.player.Character)
+    end
+    for _, player in ipairs(UCam.Players:GetPlayers()) do
+        if player.Character then addModel(player.Character) end
+    end
+    for _, inst in ipairs(workspace:GetDescendants()) do
+        if inst:IsA("Model") and isCloneName(inst.Name) then
+            addModel(inst)
+        end
+    end
+    return models
+end
+
+local function releaseWhiteWorldOwnedChars()
+    if not W.Enabled then return end
+    for _, model in ipairs(collectTargetModels()) do
+        if charSilhouetteOwnsModel(model) then
+            local items = { model }
+            for _, d in ipairs(model:GetDescendants()) do items[#items + 1] = d end
+            for _, item in ipairs(items) do
+                restoreInstance(item)
+            end
+            for sa, origParent in pairs(W._detachedSA) do
+                if origParent == model or (origParent and origParent:IsDescendantOf(model)) then
+                    restoreInstance(sa)
+                end
+            end
+        end
+    end
+end
+
+local function charSilhouetteRestoreAll()
+    local saKeys = {}
+    for sa in pairs(CS._detachedSA) do
+        saKeys[#saKeys + 1] = sa
+    end
+    for i = 1, #saKeys do
+        charSilhouetteRestoreInst(saKeys[i])
+    end
+
+    local keys = {}
+    for inst in pairs(CS._snapshot) do
+        keys[#keys + 1] = inst
+    end
+    for i = 1, #keys do
+        charSilhouetteRestoreInst(keys[i])
+    end
+end
+
+function UCam.getCharSilhouettePlayerList()
+    local names = {}
+    for _, player in ipairs(UCam.Players:GetPlayers()) do
+        if player ~= UCam.player and player.Name then
+            names[#names + 1] = player.Name
+        end
+    end
+    table.sort(names)
+    table.insert(names, 1, "Todos")
+    return names
+end
+
+local function notifyCSPlayersChanged()
+    if type(CS._onPlayersChanged) == "function" then
+        pcall(CS._onPlayersChanged)
+    end
+end
+
+function UCam.charSilhouetteRefresh()
+    if not CS or not CS.Enabled then return false end
+    refreshCharacters()
+
+    -- Si Mundo blanco tambien esta activo, soltar primero los personajes que
+    -- ahora controla Siluetas para capturar sus propiedades reales.
+    releaseWhiteWorldOwnedChars()
+
+    -- Re-enganchar SurfaceAppearance que ahora deban conservarse (ej. KeepFaces = true
+    -- o jugador desmarcado).
+    local reattach = {}
+    for sa, origParent in pairs(CS._detachedSA) do
+        if not origParent or not origParent.Parent or charSilhouetteShouldKeepSA(sa, origParent) then
+            reattach[#reattach + 1] = sa
+        end
+    end
+    for _, sa in ipairs(reattach) do
+        charSilhouetteRestoreInst(sa)
+    end
+
+    -- Restaurar instancias previamente pintadas cuyo dueño ya no aplica.
+    local stale = {}
+    for inst in pairs(CS._snapshot) do
+        local owner = charSilhouetteFindOwnerModel(inst)
+        if not owner or not charSilhouetteOwnsModel(owner) then
+            stale[#stale + 1] = inst
+        end
+    end
+    for _, inst in ipairs(stale) do
+        charSilhouetteRestoreInst(inst)
+    end
+
+    -- Pintar todos los personajes/clones seleccionados.
+    local painted = 0
+    for _, model in ipairs(collectTargetModels()) do
+        if charSilhouetteOwnsModel(model) then
+            if charSilhouetteApplyInst(model) then painted = painted + 1 end
+            for _, desc in ipairs(model:GetDescendants()) do
+                if charSilhouetteApplyInst(desc) then painted = painted + 1 end
+            end
+        end
+    end
+
+    -- Si Mundo blanco esta activo y algun personaje dejo de pertenecer a CS,
+    -- devolverlo al barrido de Mundo blanco.
+    if W.Enabled then
+        for _, model in ipairs(collectTargetModels()) do
+            if not charSilhouetteOwnsModel(model) then
+                enqueueSubtree(model)
+            end
+        end
+    end
+    return true, painted
+end
+
+function UCam.charSilhouetteStart()
+    CS.Enabled = true
+    UCam.charSilhouetteRefresh()
+    return true
+end
+
+function UCam.charSilhouetteStop()
+    local hadWork = CS.Enabled or next(CS._snapshot) ~= nil or next(CS._detachedSA) ~= nil
+    if not hadWork then return false end
+    CS.Enabled = false
+    charSilhouetteRestoreAll()
+    if W.Enabled then
+        for _, model in ipairs(collectTargetModels()) do
+            enqueueSubtree(model)
+        end
+    end
+    return true
+end
+
+function UCam.charSilhouetteStatus()
+    local count = 0
+    for _ in pairs(CS._snapshot) do count = count + 1 end
+    return {
+        enabled = CS.Enabled,
+        painted = count,
+    }
+end
+
+-- ============================================================
 -- CONEXIONES
 -- ============================================================
 local function hookPlayer(player)
     UCam.trackConnection(
         player.CharacterAdded:Connect(function()
             refreshCharacters()
-            if W.Enabled then
+            if W.Enabled or (CS and CS.Enabled) then
                 -- El rig llega por piezas: se repinta cuando ya está armado.
                 task.delay(0.3, function()
                     local char = player.Character
-                    if W.Enabled and char then enqueueSubtree(char) end
+                    if not char then return end
+                    if CS and CS.Enabled then
+                        refreshCharacters()
+                        if charSilhouetteOwnsModel(char) then
+                            for _, desc in ipairs(char:GetDescendants()) do
+                                charSilhouetteApplyInst(desc)
+                            end
+                        end
+                    end
+                    if W.Enabled then enqueueSubtree(char) end
                 end)
             end
         end),
@@ -951,13 +1375,31 @@ UCam.trackConnection(
     UCam.Players.PlayerAdded:Connect(function(player)
         hookPlayer(player)
         refreshCharacters()
+        notifyCSPlayersChanged()
     end),
     "WhiteWorld:PlayerAdded"
 )
 
+if UCam.Players.PlayerRemoving then
+    UCam.trackConnection(
+        UCam.Players.PlayerRemoving:Connect(function()
+            refreshCharacters()
+            notifyCSPlayersChanged()
+        end),
+        "WhiteWorld:PlayerRemoving"
+    )
+end
+
 -- Lo que entra por streaming o aparece durante la partida se pinta al vuelo.
 UCam.trackConnection(
     workspace.DescendantAdded:Connect(function(inst)
+        if CS and CS.Enabled then
+            local owner = charSilhouetteFindOwnerModel(inst)
+            if owner and charSilhouetteOwnsModel(owner) then
+                charSilhouetteApplyInst(inst)
+                return
+            end
+        end
         if not W.Enabled then return end
         if rebindOrphanMarks(inst) then
             enqueueSubtree(inst)

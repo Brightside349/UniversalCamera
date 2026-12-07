@@ -178,6 +178,16 @@ local SCHEMA = {
         SilhouetteColor = colorSchema,
     },
 
+    CharSilhouette = {
+        Color = colorSchema,
+        Flat = nil,
+        KeepFaces = nil,
+        HideNames = nil,
+        IncludeLocal = nil,
+        IncludeOthers = nil,
+        IncludeClones = nil,
+    },
+
     -- Lighting
     LightingTweaks = {
         ClockTime = nil, ExposureCompensation = nil,

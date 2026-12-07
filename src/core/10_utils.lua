@@ -627,16 +627,18 @@ end
 -- ============================================================
 local GREEN_SCREEN_NAME = "UCam_GreenScreen"
 local GREEN_SCREEN_THICKNESS = 1
-local GREEN_SCREEN_FOLLOW_STEP = 8
+local GREEN_SCREEN_FOLLOW_STEP = 2
+local GREEN_SCREEN_EFFECT_MARGIN = Vector3.new(200, 200, 200)
+local GREEN_SCREEN_HIDE_BATCH = 1500
 
 -- ============================================================
--- v14.5.1: OCULTAR EL MAPA DENTRO DE LA CAJA
--- Las paredes tapan lo que queda fuera, pero un edificio, una columna o un
--- cartel dentro de la caja se sigue viendo y arruina el croma. Mientras la
--- caja esta activa se ocultan solo en tu cliente las partes que caen dentro.
--- Los jugadores se conservan siempre. Se usa LocalTransparencyModifier en
--- vez de Transparency para no pisar el valor que usan el mundo blanco o los
--- scripts del juego: al restaurar, cada instancia vuelve a su valor exacto.
+-- v14.5.1 / v14.6: OCULTAR EL MAPA DENTRO DE LA CAJA
+-- Las paredes tapan lo que queda fuera, pero un edificio, una columna,
+-- lluvia o una lampara dentro (o cerca) de la caja se sigue viendo o
+-- iluminando a los jugadores. Se usa BruteForceAllSlow = true porque
+-- muchas lamparas/efectos tienen CanQuery = false, y se apagan luces y
+-- particulas en un margen amplio alrededor de la caja.
+-- Los jugadores, clones y props de UCam se conservan siempre.
 -- ============================================================
 local function greenScreenProtectedSet(folder)
     local set = {}
@@ -646,13 +648,11 @@ local function greenScreenProtectedSet(folder)
         local char = player.Character
         if char then
             set[char] = true
-            for _, d in ipairs(char:GetDescendants()) do set[d] = true end
         end
     end
     -- Por si el personaje local aun no aparece en Players (rigs propios).
     if UCam.character then
         set[UCam.character] = true
-        for _, d in ipairs(UCam.character:GetDescendants()) do set[d] = true end
     end
     if folder then set[folder] = true end
     if UCam.camera then set[UCam.camera] = true end
@@ -661,8 +661,8 @@ end
 
 local function greenScreenIsProtected(inst, set)
     local node = inst
-    while node do
-        if set[node] then return true end
+    while node and node ~= workspace do
+        if set and set[node] then return true end
         -- Los clones, props y ayudas visuales de UCam se quedan visibles:
         -- son parte de la grabacion, no del mapa.
         local name = node.Name
@@ -675,6 +675,14 @@ end
 local function greenScreenPartsInBox(cf, size, protected)
     local parts = {}
     local ok, result = pcall(function()
+        local opOk, params = pcall(function()
+            local op = OverlapParams.new()
+            op.BruteForceAllSlow = true
+            return op
+        end)
+        if opOk and params then
+            return workspace:GetPartBoundsInBox(cf, size, params)
+        end
         return workspace:GetPartBoundsInBox(cf, size)
     end)
     if ok and type(result) == "table" then
@@ -723,54 +731,185 @@ local function greenScreenHideField(hidden, inst, field, hiddenValue, defaultVal
     pcall(function() inst[field] = hiddenValue end)
 end
 
+local function greenScreenHideSingleEffect(inst, hidden)
+    if inst:IsA("Decal") or inst:IsA("Texture") then
+        local okDecal, decalTransparency = pcall(function() return inst.Transparency end)
+        if okDecal and (decalTransparency == nil or decalTransparency < 1) then
+            greenScreenHideField(hidden, inst, "LocalTransparencyModifier", 1, 0)
+        end
+    elseif inst:IsA("SurfaceGui") or inst:IsA("BillboardGui")
+        or inst:IsA("ParticleEmitter") or inst:IsA("Beam") or inst:IsA("Trail")
+        or inst:IsA("Fire") or inst:IsA("Smoke") or inst:IsA("Sparkles")
+        or inst:IsA("PointLight") or inst:IsA("SpotLight") or inst:IsA("SurfaceLight")
+        or inst:IsA("Highlight") then
+        greenScreenHideField(hidden, inst, "Enabled", false, true)
+    elseif inst:IsA("SelectionBox") then
+        greenScreenHideField(hidden, inst, "Visible", false, true)
+    end
+end
+
 local function greenScreenHidePart(part, hidden)
+    if part == workspace.Terrain then return end
     local ok, transparency = pcall(function() return part.Transparency end)
     if ok and transparency ~= nil and transparency < 1 then
         greenScreenHideField(hidden, part, "LocalTransparencyModifier", 1, 0)
     end
 
     for _, inst in ipairs(part:GetDescendants()) do
-        if inst:IsA("Decal") or inst:IsA("Texture") then
-            local okDecal, decalTransparency = pcall(function() return inst.Transparency end)
-            if okDecal and (decalTransparency == nil or decalTransparency < 1) then
-                greenScreenHideField(hidden, inst, "LocalTransparencyModifier", 1, 0)
-            end
-        elseif inst:IsA("SurfaceGui") or inst:IsA("BillboardGui")
-            or inst:IsA("ParticleEmitter") or inst:IsA("Beam") or inst:IsA("Trail")
-            or inst:IsA("Fire") or inst:IsA("Smoke") or inst:IsA("Sparkles")
-            or inst:IsA("PointLight") or inst:IsA("SpotLight") or inst:IsA("SurfaceLight")
-            or inst:IsA("Highlight") then
-            greenScreenHideField(hidden, inst, "Enabled", false, true)
-        end
+        greenScreenHideSingleEffect(inst, hidden)
     end
 end
 
---- Oculta el mapa que cae dentro de la caja. Se puede llamar varias veces:
--- solo guarda el original la primera vez y no toca lo que ya esta oculto.
+local function greenScreenHideInstance(inst, hidden)
+    if inst:IsA("BasePart") then
+        if inst == workspace.Terrain then return end
+        local ok, transparency = pcall(function() return inst.Transparency end)
+        if ok and transparency ~= nil and transparency < 1 then
+            greenScreenHideField(hidden, inst, "LocalTransparencyModifier", 1, 0)
+        end
+    else
+        greenScreenHideSingleEffect(inst, hidden)
+    end
+end
+
+local function disconnectGreenScreenHideConn(G)
+    if G._hideConn then
+        pcall(function() G._hideConn:Disconnect() end)
+        if UCam.untrackConnection then pcall(UCam.untrackConnection, G._hideConn) end
+        G._hideConn = nil
+    end
+end
+
+local function findAncestorBasePart(inst)
+    local node = inst and inst.Parent
+    while node and node ~= workspace do
+        if node:IsA("BasePart") then return node end
+        node = node.Parent
+    end
+    return nil
+end
+
+local function ensureGreenScreenHideWatch(G)
+    if G._hideConn or not workspace.DescendantAdded then return end
+    G._hideConn = UCam.trackConnection(workspace.DescendantAdded:Connect(function(inst)
+        if not G.Enabled or not G.BoxMode or G.HideMap == false then return end
+        local hidden = G._hiddenMap
+        if not hidden then return end
+        local protected = greenScreenProtectedSet(G.Folder)
+        if greenScreenIsProtected(inst, protected) then return end
+
+        local useAll = G.HideAllMap and (G.Transparency or 0) <= 0.01
+        if useAll then
+            greenScreenHideInstance(inst, hidden)
+            return
+        end
+
+        if G.Position and G.Size then
+            local width = math.max(tonumber(G.Size.X) or 60, 1)
+            local height = math.max(tonumber(G.Size.Y) or 40, 1)
+            local depth = math.max(tonumber(G.BoxDepth) or 60, 1)
+            local half = Vector3.new(width, height, depth) * 0.5
+            local effectHalf = half + GREEN_SCREEN_EFFECT_MARGIN * 0.5
+
+            local basePart = inst:IsA("BasePart") and inst or findAncestorBasePart(inst)
+            if basePart and basePart.Position then
+                local delta = basePart.Position - G.Position
+                local partHalf = (basePart.Size or Vector3.new()) * 0.5
+                if math.abs(delta.X) <= half.X + partHalf.X
+                    and math.abs(delta.Y) <= half.Y + partHalf.Y
+                    and math.abs(delta.Z) <= half.Z + partHalf.Z then
+                    greenScreenHideInstance(inst, hidden)
+                elseif not inst:IsA("BasePart")
+                    and math.abs(delta.X) <= effectHalf.X + partHalf.X
+                    and math.abs(delta.Y) <= effectHalf.Y + partHalf.Y
+                    and math.abs(delta.Z) <= effectHalf.Z + partHalf.Z then
+                    greenScreenHideSingleEffect(inst, hidden)
+                end
+            else
+                greenScreenHideSingleEffect(inst, hidden)
+            end
+        end
+    end), "greenScreenHideWatch")
+end
+
+--- Oculta el mapa que cae dentro de la caja (y luces/efectos cercanos).
+-- Se puede llamar varias veces: solo guarda el original la primera vez
+-- y no toca lo que ya esta oculto.
 function UCam.hideGreenScreenMap(cf, size)
     local G = UCam.GreenScreen
     if not G.Enabled or not G.BoxMode or G.HideMap == false then return end
     if not cf or not size then return end
 
-    G._hiddenMap = G._hiddenMap or setmetatable({}, { __mode = "k" })
+    G._hiddenMap = G._hiddenMap or {}
     local hidden = G._hiddenMap
     local protected = greenScreenProtectedSet(G.Folder)
 
+    -- 1) Ocultado inmediato de partes dentro de la caja (con BruteForceAllSlow).
     for _, part in ipairs(greenScreenPartsInBox(cf, size, protected)) do
         greenScreenHidePart(part, hidden)
     end
 
+    -- 2) Apagar luces, particulas y beams en un margen amplio alrededor de la
+    -- caja para que ninguna lampara exterior ilumine dentro ni caiga lluvia.
+    for _, part in ipairs(greenScreenPartsInBox(cf, size + GREEN_SCREEN_EFFECT_MARGIN, protected)) do
+        for _, desc in ipairs(part:GetDescendants()) do
+            if not desc:IsA("Decal") and not desc:IsA("Texture") then
+                greenScreenHideSingleEffect(desc, hidden)
+            end
+        end
+    end
+    if workspace.Terrain then
+        for _, desc in ipairs(workspace.Terrain:GetDescendants()) do
+            greenScreenHideSingleEffect(desc, hidden)
+        end
+    end
+
     G._hidePivot = cf.Position
+    ensureGreenScreenHideWatch(G)
+
+    -- 3) Modo total (opcional, solo si la caja es opaca): oculta el resto del
+    -- mapa por lotes para que nada lejano pueda aparecer al moverse rapido.
+    if G.HideAllMap and (G.Transparency or 0) <= 0.01 then
+        G._hideToken = (G._hideToken or 0) + 1
+        local token = G._hideToken
+        task.spawn(function()
+            local list = workspace:GetDescendants()
+            local prot = greenScreenProtectedSet(G.Folder)
+            for i = 1, #list do
+                if token ~= G._hideToken or not G.Enabled or not G.BoxMode or G.HideMap == false then
+                    return
+                end
+                local inst = list[i]
+                if inst and inst.Parent and not greenScreenIsProtected(inst, prot) then
+                    greenScreenHideInstance(inst, hidden)
+                end
+                if i % GREEN_SCREEN_HIDE_BATCH == 0 then
+                    task.wait()
+                end
+            end
+        end)
+    end
 end
 
 --- Devuelve el mapa a su aspecto original y olvida lo oculto.
 function UCam.restoreGreenScreenMap()
     local G = UCam.GreenScreen
+    G._hideToken = (G._hideToken or 0) + 1
+    disconnectGreenScreenHideConn(G)
+
     local hidden = G._hiddenMap
     if hidden then
-        for inst, record in pairs(hidden) do
-            for field, value in pairs(record) do
-                pcall(function() inst[field] = value end)
+        local keys = {}
+        for inst in pairs(hidden) do
+            keys[#keys + 1] = inst
+        end
+        for i = 1, #keys do
+            local inst = keys[i]
+            local record = hidden[inst]
+            if record then
+                for field, value in pairs(record) do
+                    pcall(function() inst[field] = value end)
+                end
             end
         end
     end

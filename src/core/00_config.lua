@@ -709,6 +709,7 @@ UCam.GreenScreen = {
     BoxDepth        = 60,     -- v14.4.2: fondo de la caja en studs
     Follow          = true,   -- v14.5: la caja sigue al personaje para no quedarse fuera
     HideMap         = true,   -- v14.5.1: oculta el mapa dentro de la caja; los jugadores siguen visibles
+    HideAllMap      = false,  -- v14.6: oculta todo el mapa alrededor (si transparencia es 0)
     Parts           = {},     -- v14.5: paneles del caparazón (1 en panel, 12 en caja)
     Folder          = nil,    -- v14.5: contenedor de los paneles
     _shell          = nil,    -- v14.5: offsets locales para el seguimiento
@@ -716,6 +717,8 @@ UCam.GreenScreen = {
     _followPivot    = nil,
     _hiddenMap      = nil,    -- v14.5.1: instancias ocultas dentro de la caja -> valores originales
     _hidePivot      = nil,    -- v14.5.1: última posición donde se ocultó el mapa
+    _hideConn       = nil,    -- v14.6: vigila instancias nuevas mientras la caja oculta el mapa
+    _hideToken      = 0,      -- v14.6: cancela barridos si se apaga antes de terminar
     _spawnCache     = nil,
     _spawnCacheAt   = 0,
 }
@@ -746,6 +749,7 @@ UCam.WhiteWorld = {
     BatchSize       = 400,    -- instancias por frame en los barridos
     Marks           = {},     -- { inst, path, mode, label } de la sesión
     _snapshot       = setmetatable({}, { __mode = "k" }),   -- [Instance] = originales
+    _detachedSA     = {},     -- [SurfaceAppearance] = Parent original (referencia fuerte)
     _characters     = setmetatable({}, { __mode = "k" }),   -- [Model] = "local"|"other"
     _marksByInst    = setmetatable({}, { __mode = "k" }),   -- [Instance] = registro
     _postEffects    = setmetatable({}, { __mode = "k" }),   -- [Effect] = Enabled/Gravity
@@ -761,6 +765,26 @@ UCam.WhiteWorld = {
     _restoring      = false,
     _painted        = 0,
     _total          = 0,
+}
+
+-- ============================================================
+-- v14.6: SILUETAS DE PERSONAJES (independiente de Mundo blanco)
+-- Pinta tu personaje, otros jugadores o clones de negro o cualquier
+-- color (con o sin ojos/pupilas) sin alterar el mapa.
+-- ============================================================
+UCam.CharSilhouette = {
+    Enabled       = false,
+    Color         = Color3.fromRGB(0, 0, 0),
+    Flat          = true,    -- Material Neon plano; false conserva sombreado del juego
+    KeepFaces     = true,    -- conservar ojos y pupilas (cara)
+    HideNames     = false,   -- ocultar nametags y barras de vida
+    IncludeLocal  = true,
+    IncludeOthers = true,
+    IncludeClones = true,
+    TargetPlayer  = "Todos", -- "Todos" o Name de un jugador específico
+    _snapshot     = {},      -- [Instance] = originales
+    _detachedSA   = {},      -- [SurfaceAppearance] = Parent original
+    _characters   = setmetatable({}, { __mode = "k" }),
 }
 
 UCam.OriginalLighting = {
