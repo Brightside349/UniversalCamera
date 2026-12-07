@@ -711,6 +711,7 @@ local RunService = {
     Heartbeat = Signal.new(),
     RenderStepped = Signal.new(),
     PreRender = Signal.new(),
+    PreSimulation = Signal.new(),
     IsStudio = false,
 }
 function RunService:BindToRenderStep() end
@@ -1211,9 +1212,12 @@ local function fireHeartbeat(dt)
     RunService.Heartbeat:Fire(dt or 0.05)
 end
 
--- El driver de bailes prefiere RenderStepped (pinta el mismo frame).
+-- Emotes usa PreSimulation (despues del Animator y antes de fisica) y el
+-- resto de modulos RenderStepped: avanzar ambos mantiene todas las pruebas.
 local function fireStepped(dt)
-    RunService.RenderStepped:Fire(dt or 1 / 60)
+    local step = dt or 1 / 60
+    RunService.RenderStepped:Fire(step)
+    RunService.PreSimulation:Fire(step)
 end
 
 local function resetDemoState()
@@ -2104,6 +2108,116 @@ test("sin juntas que escribir o sin atributo Character no intenta bailar", funct
         truthy(tostring(msg):find("Character", 1, true), "dice que falta el atributo: " .. tostring(msg))
     end)
     bare:Destroy()
+end)
+
+test("el driver corre en PreSimulation, soporta huecos en targets y detecta modelo desparentado", function()
+    withPackBase(function()
+        local codec, driver = UCam.EmoteCodec, UCam.EmoteDriver
+        codec.release()
+        local clip = codec.clipFor("Cream", "emotes/cream.lua")
+        local rig = newInstance("Model")
+        rig.Name = "UCamPreSimRig"
+        rig.Parent = workspace
+        -- Se omite la primera pose para provocar un hueco nil en targets[1].
+        addMotors(rig, clip.names, clip.names[1])
+
+        local lost = 0
+        local ok, msg, detail = driver.start(rig, clip, {
+            Loop = true,
+            Fade = 0,
+            onLost = function() lost += 1 end,
+        })
+        eq(ok, true, msg)
+        eq(detail.matched, clip.count - 1, "coinciden todas menos la primera")
+
+        -- Si Animator hubiese escrito su pose antes de PreSimulation (en
+        -- RenderStepped o PreAnimation), PreSimulation la pisa de nuevo.
+        local sampleMotor
+        for _, child in ipairs(rig:GetChildren()) do
+            if child.ClassName == "Motor6D" then
+                sampleMotor = child
+                child.Transform = CFrame.new(9, 9, 9)
+            end
+        end
+        RunService.RenderStepped:Fire(0.2)
+        near(sampleMotor.Transform.x, 9, 1e-4, "RenderStepped ya no pisa ni se ve pisado por Animator")
+
+        RunService.PreSimulation:Fire(0.2)
+        truthy(movedMotors(rig) > 0, "PreSimulation mueve el resto de juntas tras el hueco nil")
+        truthy(math.abs(sampleMotor.Transform.x - 9) > 1, "PreSimulation reemplaza la pose previa")
+
+        -- Si el juego desparenta el modelo viejo sin destruirlo, onLost salta.
+        rig.Parent = nil
+        RunService.PreSimulation:Fire(0.3)
+        eq(driver.isRunning(), false, "al desparentar el rig se detiene el driver")
+        eq(lost, 1, "avisa onLost para reenganchar el modelo nuevo")
+
+        rig:Destroy()
+        codec.release()
+    end)
+end)
+
+test("engancha Humanoid tardio y prefiere el rig de Workspace.Players sin robar Target", function()
+    withPackBase(function()
+        local codec = UCam.EmoteCodec
+        codec.release()
+        local clip = codec.clipFor("Cream", "emotes/cream.lua")
+
+        -- 1) Personaje sin Humanoid al nacer; el Humanoid llega despues.
+        local lateRig = newInstance("Model")
+        lateRig.Name = "UCamLateHumRig"
+        lateRig:SetAttribute("Character", "Cream")
+        addMotors(lateRig, clip.names)
+        lateRig.Parent = workspace
+        withDanceCharacter(lateRig, function()
+            UCam.attachEmoteCharacter(lateRig)
+            local hum = newInstance("Humanoid")
+            hum.Parent = lateRig
+            -- El watchdog detecta el Humanoid nuevo y conecta Running.
+            fireHeartbeat(0.6)
+            local ok = UCam.playEmote()
+            eq(ok, true, "baila con Cream")
+            hum.Running:Fire(20)
+            eq(UCam.EmoteDriver.isRunning(), false, "Humanoid tardio corta al moverse")
+        end)
+
+        -- 2) Workspace.Players tiene el rig etiquetado y Player.Character no.
+        local folder = newInstance("Folder")
+        folder.Name = "Players"
+        folder.Parent = workspace
+        local other = testPlayers[2]
+        local oldOtherChar = other.Character
+        local dummyChar = danceRig("OtherDummy", nil, clip.names)
+        other.Character = dummyChar
+        local folderModel = danceRig(other.Name, "Cream", clip.names)
+        folderModel.Parent = folder
+
+        local localRig = danceRig(UCam.player.Name, "Cream", clip.names)
+        withDanceCharacter(localRig, function()
+            UCam.attachEmoteCharacter(localRig)
+            UCam.Emotes.Target = other.Name
+            UCam.Emotes.AutoPlay = true
+            local ok, msg = UCam.playEmote()
+            eq(ok, true, msg)
+            eq(UCam.getEmoteStatus().target, other.Name, "baila sobre el otro jugador")
+            truthy(movedMotors(folderModel) > 0 or UCam.EmoteDriver.isRunning(), "usa el rig de Workspace.Players")
+            fireStepped(0.2)
+            truthy(movedMotors(folderModel) > 0, "mueve el rig etiquetado en Workspace.Players")
+            eq(movedMotors(dummyChar), 0, "no mueve el dummy sin atributo")
+
+            -- Cambiar el atributo del jugador local no debe robarle el baile al Target.
+            localRig:SetAttribute("Character", "Amy")
+            fireHeartbeat(0.1)
+            eq(UCam.getEmoteStatus().target, other.Name, "AutoPlay local no roba el Target ajeno")
+
+            UCam.Emotes.Target = nil
+        end)
+
+        other.Character = oldOtherChar
+        dummyChar:Destroy()
+        folderModel:Destroy()
+        folder:Destroy()
+    end)
 end)
 
 -- ============================================================

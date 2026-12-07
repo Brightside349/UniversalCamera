@@ -37,14 +37,22 @@ Driver._state = nil
 -- sigue escribiendo en juntas muertas y el cuerpo se queda en reposo.
 local REBIND_EVERY = 0.25
 
--- RenderStepped pinta el mismo frame; en servidor (o en el arnes de
--- pruebas) no existe y se usa Heartbeat.
+-- PreSimulation corre DESPUES de que Animator evalua los tracks activos y
+-- ANTES del paso de fisica/juntas: escribir Motor6D.Transform aqui gana
+-- sobre cualquier animacion del juego (tanto tus tracks previos como los
+-- replicados del servidor en otros jugadores). Si el motor no expone
+-- PreSimulation, se cae a Stepped (que pasa (tiempo, dt)) y en el arnes
+-- de pruebas headless a Heartbeat.
 local function stepSignal()
-    local ok, stepped = pcall(function()
-        return RunService.RenderStepped
+    local okPre, preSim = pcall(function()
+        return RunService.PreSimulation
     end)
-    if ok and stepped then return stepped end
-    return RunService.Heartbeat
+    if okPre and preSim then return preSim, false end
+    local okStep, stepped = pcall(function()
+        return RunService.Stepped
+    end)
+    if okStep and stepped then return stepped, true end
+    return RunService.Heartbeat, false
 end
 
 --- Un modelo anidado con su propio Humanoid/AnimationController (Cream lleva
@@ -67,6 +75,8 @@ local function motorsByName(character)
     local byName = {}
     for _, descendant in ipairs(character:GetDescendants()) do
         if descendant:IsA("Motor6D") and descendant.Part1
+            and descendant.Part1:IsDescendantOf(character)
+            and (not descendant.Part0 or descendant.Part0:IsDescendantOf(character))
             and not isNestedRig(character, descendant)
             and byName[descendant.Part1.Name] == nil then
             byName[descendant.Part1.Name] = descendant
@@ -75,11 +85,25 @@ local function motorsByName(character)
     return byName
 end
 
+local function isAnimateScript(inst)
+    if inst.Name ~= "Animate" then return false end
+    if inst:IsA("LocalScript") then return true end
+    if inst:IsA("Script") then
+        local ok, runContext = pcall(function()
+            return inst.RunContext
+        end)
+        if ok and Enum.RunContext and runContext == Enum.RunContext.Client then
+            return true
+        end
+    end
+    return false
+end
+
 --- Todos los "Animate" del modelo, esten donde esten.
 local function animateScripts(character)
     local list = {}
     for _, descendant in ipairs(character:GetDescendants()) do
-        if descendant:IsA("LocalScript") and descendant.Name == "Animate" then
+        if isAnimateScript(descendant) then
             list[#list + 1] = descendant
         end
     end
@@ -109,13 +133,16 @@ function Driver._bind(state)
     return matched, missing
 end
 
---- Apaga cualquier Animate que haya aparecido (el modelo pudo rehacerse).
+--- Apaga cualquier Animate que haya aparecido (el modelo pudo rehacerse)
+-- o que el script de respawn haya reactivado despues de arrancar.
 local function syncAnimates(state)
     for _, script in ipairs(animateScripts(state.character)) do
         if state.animate[script] == nil then
             -- Se guarda un booleano explicito: al parar hay que devolver
             -- false, no dejar el campo en nil.
             state.animate[script] = script.Disabled == true
+            script.Disabled = true
+        elseif state.animate[script] == false and not script.Disabled then
             script.Disabled = true
         end
     end
@@ -131,7 +158,8 @@ function Driver.stop()
     if state.conn then
         state.conn:Disconnect()
     end
-    for _, motor in ipairs(state.targets) do
+    for index = 1, state.clip.count do
+        local motor = state.targets[index]
         if motor and motor.Parent then
             motor.Transform = CFrame.new()
         end
@@ -179,24 +207,35 @@ function Driver.start(character, clip, options)
 
     -- El tiempo se acumula con el dt del frame (igual que el Replay) en vez
     -- de un reloj absoluto: asi un pico de lag no salta cuadros del baile.
-    state.conn = stepSignal():Connect(function(dt)
+    local signal, hasElapsedPrefix = stepSignal()
+    state.conn = signal:Connect(function(a, b)
+        local dt = hasElapsedPrefix and b or a
         local frameDt = math.clamp(tonumber(dt) or 0, 0, 0.5)
         state.time = state.time + frameDt * state.speed
 
         -- El juego puede rehacer el modelo (panel de personajes, cambio de
-        -- skin, killer -> superviviente) sin que cambie la instancia del
-        -- personaje: las juntas enlazadas mueren y el baile no se veia.
+        -- skin, killer -> superviviente) o desparentar el modelo viejo sin
+        -- destruirlo: comprobamos Parent y reenlanzamos juntas cuando haga falta.
         state.rescan = state.rescan + frameDt
         if state.rescan >= REBIND_EVERY then
             state.rescan = 0
+            local ownCharacter = state.character
+            if not ownCharacter.Parent then
+                Driver.stop()
+                if options.onLost then
+                    options.onLost(ownCharacter)
+                end
+                return
+            end
+
             local live = 0
-            for _, motor in ipairs(state.targets) do
-                if motor and motor.Parent then
+            for index = 1, clip.count do
+                local motor = state.targets[index]
+                if motor and motor.Parent and motor:IsDescendantOf(ownCharacter) then
                     live += 1
                 end
             end
             if live < state.matched then
-                local ownCharacter = state.character
                 local rebound = Driver._bind(state)
                 if rebound > 0 then
                     syncAnimates(state)
@@ -209,6 +248,8 @@ function Driver.start(character, clip, options)
                     end
                     return
                 end
+            else
+                syncAnimates(state)
             end
         end
 
@@ -234,7 +275,8 @@ function Driver.start(character, clip, options)
         local buffer = state.buffer
         Codec.sample(clip, elapsed, buffer)
 
-        for index, motor in ipairs(state.targets) do
+        for index = 1, clip.count do
+            local motor = state.targets[index]
             if motor and motor.Parent then
                 local cf = buffer[index]
                 if alpha < 1 then

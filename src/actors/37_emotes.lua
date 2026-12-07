@@ -35,7 +35,7 @@ local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 
 local WATCH_EVERY = 0.5
-local RETRY_EVERY = 2
+local RETRY_EVERY = 1
 local watchAccum = 0
 local retryAccum = 0
 
@@ -105,19 +105,29 @@ local function folderRig(player)
     return nil
 end
 
---- El rig que se ve de un jugador: el de Workspace.Players si lo hay, si no
--- Player.Character (y si ninguno tiene articulaciones, Player.Character para
--- poder dar un mensaje util).
+--- El rig que se ve de un jugador: prefiere el de Workspace.Players cuando
+-- existe (sobre todo si lleva el atributo "Character"), si no Player.Character.
 local function resolveRig(player)
     if not player then return nil end
     local direct = player.Character
-    if direct and direct.Parent and hasMotors(direct) then
+    local folder = folderRig(player)
+    if folder and folder == direct then
+        return folder
+    end
+    if folder and characterKey(folder) then
+        return folder
+    end
+    local directLive = direct and direct.Parent and hasMotors(direct)
+    if directLive and characterKey(direct) then
         return direct
     end
-    -- En esta experiencia los rigs tambien viven en Workspace.Players; si
-    -- Player.Character no tiene articulaciones (pasa con jugadores remotos),
-    -- se usa el modelo visible de esa carpeta.
-    return folderRig(player) or direct
+    if folder then
+        return folder
+    end
+    if directLive then
+        return direct
+    end
+    return direct
 end
 
 --- Jugador objetivo: el elegido en la UI o, por defecto, tu.
@@ -132,7 +142,7 @@ local function targetPlayer()
 end
 
 local function isLocalTarget()
-    return E._targetName == nil
+    return E._targetName == nil and (type(E.Target) ~= "string" or E.Target == "")
 end
 
 local function isLocalSource()
@@ -333,7 +343,7 @@ end
 -- Se espera al rig (los Motor6D del modelo clonado, o el Animator en el
 -- modo asset) porque aparecen un momento despues del CharacterAdded.
 local function maybeAutoPlay(character)
-    if not E.AutoPlay then return end
+    if not E.AutoPlay or not isLocalTarget() then return end
     local key = characterKey(character)
     if not key or not E.Dances[key] then return end
     local needsAnimator = not isLocalSource() or not E.Dances[key].Pack
@@ -348,22 +358,79 @@ local function maybeAutoPlay(character)
             end
             task.wait(0.1)
         end
-        -- Se comprueba otra vez: pudo cambiar de personaje o morir mientras
-        -- se esperaba al rig.
-        if not character.Parent or not E.AutoPlay or characterKey(character) ~= key then return end
+        -- Se comprueba otra vez: pudo cambiar de personaje, elegir otro
+        -- jugador o morir mientras se esperaba al rig.
+        if not character.Parent or not E.AutoPlay or not isLocalTarget() or characterKey(character) ~= key then return end
         if resolveRig(UCam.player) ~= character then return end
         UCam.playEmote(key, UCam.player)
     end)
 end
 
 local watchedCharacter = nil
+local watchedHumanoid = nil
+local watchedConns = {}
+local humanoidConns = {}
+
+local function clearConnList(list)
+    for i = #list, 1, -1 do
+        local conn = list[i]
+        list[i] = nil
+        if UCam.untrackConnection then
+            UCam.untrackConnection(conn)
+        else
+            pcall(function() conn:Disconnect() end)
+        end
+    end
+end
+
+local function bindWatchedHumanoid(character, humanoid)
+    if not humanoid or humanoid == watchedHumanoid then return end
+    clearConnList(humanoidConns)
+    watchedHumanoid = humanoid
+
+    local function trackHum(conn, tag)
+        UCam.trackConnection(conn, tag)
+        humanoidConns[#humanoidConns + 1] = conn
+    end
+
+    trackHum(humanoid.Died:Connect(function()
+        if character == watchedCharacter and isLocalTarget() then
+            UCam.stopEmote()
+        end
+    end), "Emotes:Died")
+
+    -- Caminar o saltar corta el baile (opcional). Se usa Running en vez
+    -- de un loop por frame: el juego ya emite estos cambios.
+    trackHum(humanoid.Running:Connect(function(speed)
+        if E.CancelOnMove and speed > 1 and isLocalTarget()
+            and (UCam.EmoteDriver.isRunning() or E._track) then
+            UCam.stopEmote()
+        end
+    end), "Emotes:Running")
+
+    trackHum(humanoid.Jumping:Connect(function()
+        if E.CancelOnMove and isLocalTarget()
+            and (UCam.EmoteDriver.isRunning() or E._track) then
+            UCam.stopEmote()
+        end
+    end), "Emotes:Jumping")
+end
 
 --- Engancha el personaje actual (muerte, movimiento, cambio de personaje).
 function UCam.attachEmoteCharacter(character)
-    character = character or (UCam.player and UCam.player.Character)
+    character = character or (UCam.player and (resolveRig(UCam.player) or UCam.player.Character))
     if not character then return false end
-    if watchedCharacter == character then return true end
+    if watchedCharacter == character then
+        local humanoid = character:FindFirstChildOfClass("Humanoid")
+        if humanoid and humanoid ~= watchedHumanoid then
+            bindWatchedHumanoid(character, humanoid)
+        end
+        return true
+    end
 
+    clearConnList(humanoidConns)
+    clearConnList(watchedConns)
+    watchedHumanoid = nil
     watchedCharacter = character
 
     -- El baile puesto a mano se retoma en el modelo nuevo: el juego rehace el
@@ -377,40 +444,19 @@ function UCam.attachEmoteCharacter(character)
         UCam.stopEmote()
     end
 
-    local humanoid = character:FindFirstChildOfClass("Humanoid")
-    if humanoid then
-        UCam.trackConnection(humanoid.Died:Connect(function()
-            if character == watchedCharacter and isLocalTarget() then
-                UCam.stopEmote()
-            end
-        end), "Emotes:Died")
-
-        -- Caminar o saltar corta el baile (opcional). Se usa Running en vez
-        -- de un loop por frame: el juego ya emite estos cambios.
-        UCam.trackConnection(humanoid.Running:Connect(function(speed)
-            if E.CancelOnMove and speed > 1 and isLocalTarget()
-                and (UCam.EmoteDriver.isRunning() or E._track) then
-                UCam.stopEmote()
-            end
-        end), "Emotes:Running")
-
-        UCam.trackConnection(humanoid.Jumping:Connect(function()
-            if E.CancelOnMove and isLocalTarget()
-                and (UCam.EmoteDriver.isRunning() or E._track) then
-                UCam.stopEmote()
-            end
-        end), "Emotes:Jumping")
-    end
+    bindWatchedHumanoid(character, character:FindFirstChildOfClass("Humanoid"))
 
     -- El juego puede cambiar de personaje sin respawnear, cambiando el
     -- atributo "Character" (panel de seleccion). Se corta el baile viejo
     -- y, con AutoPlay, empieza el del nuevo.
-    UCam.trackConnection(character:GetAttributeChangedSignal("Character"):Connect(function()
+    local attrConn = character:GetAttributeChangedSignal("Character"):Connect(function()
         if isLocalTarget() then
             UCam.stopEmote()
         end
         maybeAutoPlay(character)
-    end), "Emotes:CharacterAttribute")
+    end)
+    UCam.trackConnection(attrConn, "Emotes:CharacterAttribute")
+    watchedConns[#watchedConns + 1] = attrConn
 
     -- Con AutoPlay encendido manda el baile del personaje nuevo; si estaba
     -- apagado, se reanuda el que el usuario habia puesto.
@@ -420,7 +466,7 @@ function UCam.attachEmoteCharacter(character)
             while character.Parent and os.clock() < deadline and not hasMotors(character) do
                 task.wait(0.1)
             end
-            if character.Parent and resolveRig(UCam.player) == character then
+            if character.Parent and isLocalTarget() and resolveRig(UCam.player) == character then
                 UCam.playEmote(resume, UCam.player)
             end
         end)
@@ -442,9 +488,14 @@ UCam.trackConnection(RunService.Heartbeat:Connect(function(dt)
     if watchAccum < WATCH_EVERY then return end
     watchAccum = 0
 
-    local localCharacter = UCam.player and UCam.player.Character
+    local localCharacter = UCam.player and (resolveRig(UCam.player) or UCam.player.Character)
     if localCharacter and localCharacter ~= watchedCharacter then
         UCam.attachEmoteCharacter(localCharacter)
+    elseif watchedCharacter and watchedCharacter.Parent then
+        local humanoid = watchedCharacter:FindFirstChildOfClass("Humanoid")
+        if humanoid and humanoid ~= watchedHumanoid then
+            bindWatchedHumanoid(watchedCharacter, humanoid)
+        end
     end
 
     if type(E.Target) == "string" and E.Target ~= "" and not Players:FindFirstChild(E.Target) then
@@ -466,7 +517,9 @@ UCam.trackConnection(RunService.Heartbeat:Connect(function(dt)
     local character = resolveRig(player)
     if not character or not character.Parent or not hasMotors(character) then return end
 
-    UCam.playEmote(E._key, player)
+    local nextKey = characterKey(character)
+    local chosenKey = (nextKey and E.Dances[nextKey]) and nextKey or E._key
+    UCam.playEmote(chosenKey, player)
 end), "Emotes:watchdog")
 
 -- ============================================================
@@ -474,11 +527,15 @@ end), "Emotes:watchdog")
 -- ============================================================
 UCam.trackConnection(UCam.player.CharacterAdded:Connect(function(character)
     task.defer(function()
-        UCam.attachEmoteCharacter(character)
+        local rig = resolveRig(UCam.player) or character
+        UCam.attachEmoteCharacter(rig)
     end)
 end), "Emotes:CharacterAdded")
 
 UCam.trackConnection(UCam.player.CharacterRemoving:Connect(function()
+    clearConnList(humanoidConns)
+    clearConnList(watchedConns)
+    watchedHumanoid = nil
     watchedCharacter = nil
     if isLocalTarget() then
         UCam.stopEmote()
@@ -490,7 +547,7 @@ end), "Emotes:CharacterRemoving")
 
 -- Si el script se inyecta a mitad de ronda, el personaje ya existe.
 task.defer(function()
-    local character = UCam.player.Character
+    local character = UCam.player and (resolveRig(UCam.player) or UCam.player.Character)
     if character then
         UCam.attachEmoteCharacter(character)
     end
