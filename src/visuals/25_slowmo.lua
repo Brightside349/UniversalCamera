@@ -206,7 +206,16 @@ UCam.trackConnection(
 )
 
 -- El barrido inicial se difiere para no sumar trabajo al arranque.
-task.defer(function()
+-- v14.8: ademas espera a que el Loader termine de repartir los modulos. El
+-- Loader ejecuta una parte por tanda y cede el frame, asi que un
+-- task.defer caia en mitad de la carga y metia un GetDescendants() de todo
+-- el mapa en uno de esos frames (justo los que se acaban de aligerar). Con
+-- la carga terminada el barrido corre en un frame tranquilo.
+task.spawn(function()
+    while UCam._loading do
+        task.wait()
+    end
+    task.wait()
     pcall(function()
         for _, desc in ipairs(workspace:GetDescendants()) do
             addAnimator(desc)

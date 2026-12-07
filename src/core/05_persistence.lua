@@ -706,6 +706,9 @@ function UCam.saveConfig()
     if UCam.Scenes then cfg._scenes = UCam.Scenes.Slots or {} end
     if UCam.UISettings then cfg._uiSettings = UCam.UISettings end
     if UCam.Gamepad then cfg._gamepad = { Enabled = UCam.Gamepad.Enabled } end
+    -- v14.8: marca de la migracion que apaga el baile por defecto (ver
+    -- loadConfig). Sin ella, una config vieja volveria a encenderlo.
+    cfg._emotesOff = true
 
     local ok, json = pcall(function() return HttpService:JSONEncode(cfg) end)
     if not ok then
@@ -789,6 +792,14 @@ function UCam.loadConfig()
         if UCam.applyUISettings then UCam.applyUISettings() end
     end
     if cfg._gamepad and UCam.Gamepad then UCam.Gamepad.Enabled = cfg._gamepad.Enabled == true end
+    -- v14.8: Emotes arranca APAGADO (tecla G y auto-play). Las configuraciones
+    -- guardadas antes de esta version lo traian encendido, asi que se apaga
+    -- una sola vez; a partir de ahi manda lo que el usuario elija, porque el
+    -- guardado ya lleva la marca _emotesOff.
+    if UCam.Emotes and cfg._emotesOff ~= true then
+        UCam.Emotes.Enabled = false
+        UCam.Emotes.AutoPlay = false
+    end
     -- v11: re-spawnear props guardados de este place
     if cfg._props then
         local restored = deserializeProps(cfg._props)

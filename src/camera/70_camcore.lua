@@ -506,6 +506,11 @@ end
 UCam.applyGlobalCameraEffects = applyGlobalCameraEffects
 
 function UCam.updateCamera(deltaTime)
+    -- v14.8: el Loader reparte los modulos en varios frames. Mientras carga
+    -- no se toca la camara: medio script montado no tiene estado completo y
+    -- el render loop lo unico que haria es escribir valores provisionales.
+    if UCam._loading then return end
+
     -- v13.7: el Replay puede tomar la camara durante una toma o una
     -- secuencia. Es el UNICO punto donde se le cede el control: el resto
     -- del tiempo vale nil y el nucleo funciona igual que antes.

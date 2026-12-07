@@ -330,9 +330,14 @@ UCam.SlowMotion = {
 -- "Character" del modelo (el mismo que lee el Animate del juego),
 -- no el nombre del jugador.
 -- ============================================================
+-- v14.8: apagado por defecto. Con las dos en true, el arranque bajaba y
+-- decodificaba el pack del baile (~120 KB) y el driver escribia los
+-- Motor6D en cada frame aunque el usuario no hubiera pedido bailar. Ahora
+-- el baile solo existe si se enciende en Personajes -> Emotes (o con la
+-- tecla, ya encendida a mano).
 UCam.Emotes = {
-    Enabled      = true,      -- la tecla de baile responde
-    AutoPlay     = true,      -- al equipar el personaje, baila solo
+    Enabled      = false,     -- la tecla de baile responde (G por defecto)
+    AutoPlay     = false,     -- al equipar el personaje, baila solo
     CancelOnMove = true,      -- caminar o saltar corta el baile
     Loop         = true,      -- repetir hasta cancelar
     Speed        = 1,         -- 0.25 a 2, multiplica el ritmo del clip

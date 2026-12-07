@@ -291,6 +291,12 @@ end
 if UCam.camera then
     track(UCam.camera:GetPropertyChangedSignal("FieldOfView"):Connect(function()
         if not Compat.Enabled then return end
+        -- v14.8: mientras el Loader reparte modulos no se adopta nada: el
+        -- handshake de arranque corre despues, con la config ya cargada, y
+        -- si se adoptara aqui el FOV del juego antes de loadConfig quedaria
+        -- pisado (y el adopt de despues ni se ejecutaria, porque el valor
+        -- ya coincidiria).
+        if UCam._loading then return end
         if os.clock() - (Compat._selfFovAt or 0) < SELF_FOV_GRACE then return end
 
         -- Mientras UCam manda, el FOV es suyo: zoom con rueda, FOV Pulse,
@@ -304,6 +310,9 @@ if UCam.camera then
 
     track(UCam.camera:GetPropertyChangedSignal("CameraType"):Connect(function()
         if not Compat.Enabled then return end
+        -- v14.8: la carga repartida no debe llenar el informe de "escrituras
+        -- externas" con lo que el juego hace antes de estar montado UCam.
+        if UCam._loading then return end
         -- Sin UCam al mando, que el juego ponga Scriptable es lo normal:
         -- solo se anota para el informe de estado, sin notificar.
         if not isControlling() and UCam.camera.CameraType == Enum.CameraType.Scriptable then
@@ -333,7 +342,16 @@ end
 
 -- Arranque: adoptar el FOV que el juego ya tiene puesto y reaplicar el
 -- look una vez, por si el script de camara corrio antes que nosotros.
-task.defer(function()
+-- v14.8: el handshake de arranque corre cuando la carga termino. El Loader
+-- reparte los modulos en varios frames y un task.defer caia en el frame de
+-- este modulo, ANTES de que core/90_init cargara la configuracion guardada:
+-- el FOV adoptado del juego se pisaba despues con el FOV guardado y
+-- "Restablecer FOV" quedaba apuntando al valor viejo del usuario.
+task.spawn(function()
+    while UCam._loading do
+        task.wait()
+    end
+    task.wait()
     if UCam.camera then
         local fov = UCam.camera.FieldOfView
         if fov and fov >= 5 then
