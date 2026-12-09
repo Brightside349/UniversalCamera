@@ -181,6 +181,13 @@ end
 -- construirse: como las 16 pestañas se construyen ocultas, mediria 0 y el
 -- contenido quedaria colapsado. Como cabecera mantiene altura automatica.
 local function createNative(tab, method, config)
+    -- v14.9: cuando ui/90_builder arma una pestaña en una corrutina, cada
+    -- elemento cede el frame antes de crearse. Así un frame paga un elemento
+    -- (decenas de ms) y no la pestaña entera (350-1450 ms medidos).
+    if UI._chunked then
+        coroutine.yield()
+    end
+
     local container = tab._native
     local fn = container and container[method]
     if type(fn) ~= "function" then

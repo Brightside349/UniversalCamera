@@ -81,24 +81,76 @@ function UCam.buildUI()
     -- ========================================================
     local built = {}
 
+    local function makeProxy()
+        -- El builder pide su pestaña otra vez: se le devuelve la ya creada.
+        return {
+            CreateTab = function(_, title)
+                return UI.tabsByTitle[UI.cleanTitle(title)]
+            end,
+        }
+    end
+
     local function buildTab(name)
         if built[name] or not meta[name] then
             return false
         end
         built[name] = true
 
-        -- El builder pide su pestaña otra vez: se le devuelve la ya creada.
-        local proxy = {
-            CreateTab = function(_, title)
-                return UI.tabsByTitle[UI.cleanTitle(title)]
-            end,
-        }
-
-        local ok, err = pcall(UCam["build_" .. name], proxy)
+        local ok, err = pcall(UCam["build_" .. name], makeProxy())
         if not ok then
             warn(("[UCam] Sub-builder '%s' falló: %s"):format(name, tostring(err)))
         end
         return true
+    end
+
+    -- v14.9: medido con el informe del Loader, cada pestaña costaba 350-1450 ms
+    -- en un solo frame (el cliente se cuelga aunque se arme "una por frame").
+    -- Ahora el builder corre en una corrutina y ui/05_adapter cede el control
+    -- antes de crear cada elemento: el mismo trabajo, repartido, con frames
+    -- cortos.
+    local FRAME_BUDGET = 0.008
+
+    local function startChunked(name)
+        if built[name] or not meta[name] then
+            return nil
+        end
+        built[name] = true
+
+        return coroutine.create(function()
+            local ok, err = pcall(UCam["build_" .. name], makeProxy())
+            if not ok then
+                warn(("[UCam] Sub-builder '%s' falló: %s"):format(name, tostring(err)))
+            end
+        end)
+    end
+
+    --- Arma una pestaña sin bloquear: crea elementos hasta agotar el
+    -- presupuesto del frame y cede el resto.
+    local function pumpTab(name)
+        local co = startChunked(name)
+        if not co then
+            return
+        end
+
+        while coroutine.status(co) ~= "dead" do
+            local frameStart = os.clock()
+            repeat
+                UI._chunked = true
+                local ok, err = coroutine.resume(co)
+                UI._chunked = false
+                if not ok then
+                    warn(("[UCam] Sub-builder '%s' falló: %s"):format(name, tostring(err)))
+                    return
+                end
+            until coroutine.status(co) == "dead" or (os.clock() - frameStart) >= FRAME_BUDGET
+
+            if coroutine.status(co) ~= "dead" then
+                if not UCam._window then
+                    return
+                end
+                task.wait()
+            end
+        end
     end
 
     -- WindUI avisa del cambio con el ÍNDICE de la pestaña (no con el título).
@@ -123,29 +175,40 @@ function UCam.buildUI()
         return nil
     end
 
-    -- La pestaña que se ve al abrir se construye ya, para que no haya hueco.
-    if order[1] then
-        buildTab(order[1])
-    end
-
-    -- El resto, una por frame. Si el usuario abre una pestaña que todavía no
-    -- llegó, se arma en ese momento y el precargador la salta.
+    -- Todo el contenido, repartido en frames (incluso la primera pestaña: el
+    -- panel arranca cerrado, así que no hace falta pagarla de golpe). Si el
+    -- usuario abre una pestaña que todavía no llegó, se arma en ese momento y
+    -- el precargador la salta.
     task.spawn(function()
-        for index = 2, #order do
+        for index = 1, #order do
             -- Si el script se descargo a mitad de la precarga, se corta.
             if not UCam._window then
                 return
             end
             local visible = resolve(Window.CurrentTab)
             if visible and not built[visible] then
-                buildTab(visible)
+                pumpTab(visible)
             end
             if not built[order[index]] then
-                buildTab(order[index])
+                local name = order[index]
+                -- Deja el nombre en el informe: así el log dice qué pestaña
+                -- coincide con cada bajón en vez de "post-carga".
+                local profiler = UCam._profiler
+                local started = os.clock()
+                if profiler then
+                    profiler.phase = "tab " .. name
+                end
+                pumpTab(name)
+                if profiler and profiler.run then
+                    profiler.run[#profiler.run + 1] = {
+                        name = "tab " .. name,
+                        ms = (os.clock() - started) * 1000,
+                    }
+                end
+                if profiler then
+                    profiler.phase = "post-carga"
+                end
             end
-            -- Un frame entre pestañas: los ~500 controles quedan repartidos y
-            -- no hay ningún tirón visible al arrancar.
-            task.wait()
         end
 
         -- Red de seguridad: cualquier pestaña que haya quedado pendiente.
