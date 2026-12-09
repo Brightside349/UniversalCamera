@@ -20,6 +20,14 @@
 --       al agotarlo se cede el frame, asi el juego sigue dibujando;
 --     * hay aviso de progreso en pantalla y el log dice que partes
 --       tardaron mas (para detectar regresiones sin adivinar).
+--
+-- v14.8 · informe de rendimiento (solo mide, no cambia la carga)
+--   Algunos clientes siguen teniendo bajones, asi que el Loader deja un
+--   informe en la consola con: equipo y ejecutor, tiempo de sonda y de
+--   descarga, compilacion y ejecucion por parte, y cada frame largo con la
+--   parte que se estaba ejecutando en ese momento. Sale ~8 s despues de
+--   terminar la carga (para ver tambien lo que los modulos dejan corriendo)
+--   y se puede repetir a mano con: UCam._profiler.report()
 -- ============================================================
 
 local VERSION = "v14.8.0"
@@ -45,6 +53,160 @@ local DOWNLOAD_TIMEOUT = 120      -- tope de espera de la fase de descarga
 -- pida a mitad del frame en que se construye la ventana.
 local ICONS_URL = "https://raw.githubusercontent.com/Footagesus/Icons/main/lucide/dist/Icons.lua"
 
+-- ============================================================
+-- PERFILADOR · informe de rendimiento
+-- Solo mide: no cambia que partes se cargan ni el orden. Sirve para saber
+-- donde se va el tiempo y que parte coincide con cada bajon de frames.
+-- ============================================================
+local MONITOR_AFTER = 8 -- segundos de vigilancia despues de terminar la carga
+
+local profile = {
+    t0 = os.clock(),
+    phase = "arranque",
+    partTotal = 0,
+    spikes = {},   -- frames largos: { ms, phase, at }
+    download = {}, -- { name, ms, extra }
+    compile = {},  -- { name, ms, extra }
+    run = {},      -- { name, ms, extra }
+    compileMs = 0,
+    runMs = 0,
+    frame = { count = 0, sum = 0, max = 0, over50 = 0, over100 = 0, over250 = 0, over1000 = 0 },
+    reported = false,
+}
+
+local function setPhase(name)
+    profile.phase = name
+end
+
+local function safe(fn, default)
+    local ok, value = pcall(fn)
+    if ok and value ~= nil then
+        return value
+    end
+    return default
+end
+
+local function envLine()
+    return table.concat({
+        ("ejecutor=%s"):format(tostring(safe(function()
+            return identifyexecutor and identifyexecutor()
+        end, "?"))),
+        ("fpscap=%s"):format(tostring(safe(function()
+            return getfpscap and getfpscap()
+        end, "?"))),
+        ("studio=%s"):format(tostring(safe(function()
+            return game:GetService("RunService"):IsStudio()
+        end, "?"))),
+        ("movil=%s"):format(tostring(safe(function()
+            return game:GetService("UserInputService").TouchEnabled
+        end, "?"))),
+        ("memoria=%s MB"):format(tostring(safe(function()
+            return math.floor(game:GetService("Stats"):GetTotalMemoryUsageMb())
+        end, "?"))),
+        ("lua=%s KB"):format(tostring(safe(function()
+            return gcinfo()
+        end, "?"))),
+    }, " · ")
+end
+
+local function topN(list, n)
+    local copy = table.clone(list)
+    table.sort(copy, function(a, b)
+        return (a.ms or 0) > (b.ms or 0)
+    end)
+    local parts = {}
+    for i = 1, math.min(n, #copy) do
+        local entry = copy[i]
+        parts[#parts + 1] = ("%s %.0f ms%s"):format(tostring(entry.name), entry.ms or 0, entry.extra or "")
+    end
+    return table.concat(parts, " · ")
+end
+
+-- Vigila el ritmo de frames: cuenta los largos y anota la fase o la parte
+-- que se estaba ejecutando. Los de mas de 150 ms avisan al momento.
+local monitorConn
+local function startMonitor()
+    pcall(function()
+        local RunService = game:GetService("RunService")
+        local last = os.clock()
+        monitorConn = RunService.Heartbeat:Connect(function()
+            local now = os.clock()
+            local ms = (now - last) * 1000
+            last = now
+            local f = profile.frame
+            f.count = f.count + 1
+            f.sum = f.sum + ms
+            if ms > f.max then f.max = ms end
+            if ms >= 1000 then f.over1000 = f.over1000 + 1 end
+            if ms >= 250 then f.over250 = f.over250 + 1 end
+            if ms >= 100 then f.over100 = f.over100 + 1 end
+            if ms >= 50 then f.over50 = f.over50 + 1 end
+            if ms >= 60 and #profile.spikes < 80 then
+                profile.spikes[#profile.spikes + 1] = { ms = ms, phase = profile.phase, at = now - profile.t0 }
+                if ms >= 150 then
+                    warn(("[UCam][PERF] frame de %.0f ms durante %s (+%.1f s)"):format(ms, profile.phase, now - profile.t0))
+                end
+            end
+        end)
+    end)
+end
+
+local function report()
+    if profile.reported then
+        return
+    end
+    profile.reported = true
+    if monitorConn then
+        pcall(function() monitorConn:Disconnect() end)
+        monitorConn = nil
+    end
+
+    local f = profile.frame
+    local now = os.clock()
+    local tAfterProbe = profile.tAfterProbe or profile.t0
+    local tDlEnd = profile.tDlEnd or now
+    local tExecEnd = profile.tExecEnd or now
+    local fps = (f.sum > 0) and (f.count * 1000 / f.sum) or 0
+
+    print("[UCam][PERF] ===== informe de rendimiento =====")
+    print("[UCam][PERF] entorno: " .. envLine())
+    print(("[UCam][PERF] tiempos: sonda %.0f ms · descarga %.2f s · ejecucion %.2f s · despues %.2f s · total %.2f s"):format(
+        profile.probeMs or 0,
+        tDlEnd - tAfterProbe,
+        tExecEnd - tDlEnd,
+        now - tExecEnd,
+        now - profile.t0
+    ))
+    print(("[UCam][PERF] codigo: compilar %.0f ms · ejecutar %.0f ms · suma %.0f ms (%d partes)"):format(
+        profile.compileMs, profile.runMs, profile.compileMs + profile.runMs, profile.partTotal
+    ))
+    print(("[UCam][PERF] frames: %d medidos · %.0f fps promedio · peor %.0f ms · sobre 50 ms: %d · 100 ms: %d · 250 ms: %d · 1000 ms: %d"):format(
+        f.count, fps, f.max, f.over50, f.over100, f.over250, f.over1000
+    ))
+
+    if #profile.spikes > 0 then
+        local parts = {}
+        for i = 1, math.min(#profile.spikes, 12) do
+            local s = profile.spikes[i]
+            parts[#parts + 1] = ("%.0f ms en %s (+%.1f s)"):format(s.ms, s.phase, s.at)
+        end
+        print("[UCam][PERF] picos: " .. table.concat(parts, " · "))
+    else
+        print("[UCam][PERF] picos: ningun frame sobre 60 ms.")
+    end
+
+    if #profile.download > 0 then
+        print("[UCam][PERF] descargas mas lentas: " .. topN(profile.download, 8))
+    end
+    if #profile.compile > 0 then
+        print("[UCam][PERF] compilacion mas lenta: " .. topN(profile.compile, 8))
+    end
+    if #profile.run > 0 then
+        print("[UCam][PERF] ejecucion mas lenta: " .. topN(profile.run, 10))
+    end
+    print("[UCam][PERF] ===== fin del informe =====")
+end
+
 -- v13.5.1: si el tag configurado no esta publicado (o GitHub no responde),
 -- el Loader se quedaba con 0 partes y no habia forma de saber por que. Antes
 -- de descargar todo se comprueba un archivo conocido y, si el tag no existe,
@@ -65,6 +227,7 @@ local function reachable(url)
     return false
 end
 
+setPhase("sonda")
 if not reachable(BASE .. PROBE) and not reachable(FALLBACK_BASE .. PROBE) then
     warn(("[UCam] El tag %s no esta publicado; se carga main."):format(TAG))
     REF = "main"
@@ -72,6 +235,9 @@ if not reachable(BASE .. PROBE) and not reachable(FALLBACK_BASE .. PROBE) then
     BASE = baseFor(REF)
     FALLBACK_BASE = fallbackFor(REF)
 end
+
+profile.probeMs = (os.clock() - profile.t0) * 1000
+profile.tAfterProbe = os.clock()
 
 if _G.UCam and type(_G.UCam.Unload) == "function" then
     local ok, err = pcall(_G.UCam.Unload)
@@ -84,6 +250,12 @@ end
 
 local UCam = {}
 _G.UCam = UCam
+
+-- Informe: UCam._profiler.report() lo imprime a mano cuando se quiera.
+UCam._profiler = profile
+profile.report = report
+startMonitor()
+setPhase("inicio")
 
 -- v13: las partes necesitan saber de donde descargar recursos propios
 -- (la UI vendorizada vive en src/lib/windui.lua).
@@ -246,12 +418,25 @@ local function looksLikeError(body)
 end
 
 local function fetchJob(job)
+    local label = job.name or "precarga"
+    local started = os.clock()
+    local tries = 0
     for attempt = 1, MAX_RETRIES do
         for _, url in ipairs(job.urls) do
+            tries = tries + 1
             local ok, body = pcall(function()
                 return game:HttpGet(url)
             end)
             if ok and not looksLikeError(body) then
+                profile.download[#profile.download + 1] = {
+                    name = label,
+                    ms = (os.clock() - started) * 1000,
+                    extra = (" (%d KB, %s%s)"):format(
+                        math.floor(#body / 1024),
+                        url:find("jsdelivr", 1, true) and "jsdelivr" or "raw",
+                        tries > 1 and (", %d intentos"):format(tries) or ""
+                    ),
+                }
                 return body, url
             end
         end
@@ -259,6 +444,11 @@ local function fetchJob(job)
             task.wait(0.4 * attempt)
         end
     end
+    profile.download[#profile.download + 1] = {
+        name = label,
+        ms = (os.clock() - started) * 1000,
+        extra = (" (FALLO tras %d intentos)"):format(tries),
+    }
     return nil
 end
 
@@ -292,6 +482,7 @@ local function runWorker()
     end
 end
 
+setPhase("descarga")
 for _ = 1, math.min(DOWNLOAD_WORKERS, #jobs) do
     task.spawn(runWorker)
 end
@@ -303,33 +494,47 @@ end
 if stats.done < stats.total then
     warn(("[UCam] Descarga incompleta (%d/%d). Se sigue con lo que llego."):format(stats.done, stats.total))
 end
+profile.tDlEnd = os.clock()
 
 -- ============================================================
 -- EJECUCION CON PRESUPUESTO DE FRAME
 -- Cada modulo se compila y ejecuta, y entre tandas se cede el frame. El
 -- costo total no cambia; lo que cambia es que ya no cae entero en un frame.
 -- ============================================================
+-- Devuelve: ok, ms de compilar, ms de ejecutar, error.
 local function execPart(name)
     local source = sources[name]
     if not source then
-        return false, 0, "no se descargo"
+        return false, 0, 0, "no se descargo"
     end
+
+    setPhase(name)
 
     local t0 = os.clock()
     local fn, compileErr = loadstring(source, name)
+    local compileMs = (os.clock() - t0) * 1000
+    profile.compile[#profile.compile + 1] = {
+        name = name,
+        ms = compileMs,
+        extra = (" (%d KB)"):format(math.floor(#source / 1024)),
+    }
+    profile.compileMs = profile.compileMs + compileMs
     if not fn then
-        return false, (os.clock() - t0) * 1000, ("error de sintaxis: %s"):format(tostring(compileErr))
+        return false, compileMs, 0, ("error de sintaxis: %s"):format(tostring(compileErr))
     end
 
+    local t1 = os.clock()
     local ok, runErr = pcall(function()
         setfenv(fn, getfenv())
         fn()
     end)
-    local ms = (os.clock() - t0) * 1000
+    local runMs = (os.clock() - t1) * 1000
+    profile.run[#profile.run + 1] = { name = name, ms = runMs }
+    profile.runMs = profile.runMs + runMs
     if not ok then
-        return false, ms, tostring(runErr)
+        return false, compileMs, runMs, tostring(runErr)
     end
-    return true, ms
+    return true, compileMs, runMs
 end
 
 -- Mientras el Loader reparte modulos, el render loop de camara espera
@@ -344,19 +549,21 @@ local consecutiveFailures = 0
 local frameSpent = 0
 local startedAt = os.clock()
 
+profile.partTotal = #ORDER
 for index, part in ipairs(ORDER) do
     if progress then
         progress.setText(("Universal Camera · cargando %d/%d · %s"):format(index, #ORDER, part))
     end
 
-    local ok, ms, err = execPart(part)
-    frameSpent = frameSpent + (ms or 0) / 1000
+    local ok, compileMs, runMs, err = execPart(part)
+    local ms = (compileMs or 0) + (runMs or 0)
+    frameSpent = frameSpent + ms / 1000
 
     if ok then
         loaded = loaded + 1
         consecutiveFailures = 0
         if ms >= 25 then
-            slowParts[#slowParts + 1] = ("%s %.0f ms"):format(part, ms)
+            slowParts[#slowParts + 1] = ("%s %.0f ms (compilar %.0f, ejecutar %.0f)"):format(part, ms, compileMs, runMs)
         end
     else
         consecutiveFailures = consecutiveFailures + 1
@@ -375,6 +582,7 @@ for index, part in ipairs(ORDER) do
 end
 
 UCam._loading = false
+profile.tExecEnd = os.clock()
 if progress then
     progress.destroy()
 end
@@ -399,3 +607,12 @@ else
         table.concat(failedList, ", ")
     ))
 end
+
+-- El informe espera a que pasen los primeros segundos con todo montado (ahi
+-- suelen salir los barridos y la UI diferida) y luego lo imprime. No bloquea:
+-- corre aparte, asi que si el cliente tarda en dibujar no alarga la carga.
+setPhase("post-carga")
+task.delay(MONITOR_AFTER, function()
+    pcall(report)
+end)
+print(("[UCam][PERF] midiendo %d s mas; el informe sale al terminar (o ya: UCam._profiler.report())."):format(MONITOR_AFTER))
