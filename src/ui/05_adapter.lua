@@ -195,7 +195,24 @@ local function createNative(tab, method, config)
         return nil
     end
 
+    local startedAt = os.clock()
     local ok, native = pcall(fn, container, config)
+
+    -- Perfilador: los controles pesados (dropdowns con muchas opciones,
+    -- selectores de color) cuestan cientos de ms cada uno y no se pueden
+    -- partir en trozos. Se anotan con su nombre para que el informe del Loader
+    -- diga cuáles son.
+    local profiler = _G.UCam and _G.UCam._profiler
+    if profiler and profiler.run then
+        local ms = (os.clock() - startedAt) * 1000
+        if ms >= 40 then
+            profiler.run[#profiler.run + 1] = {
+                name = ("%s '%s'"):format(method, tostring(config and config.Title or "?")),
+                ms = ms,
+            }
+        end
+    end
+
     if not ok then
         warn(("[UCam] WindUI %s falló: %s"):format(method, tostring(native)))
         return nil
