@@ -420,14 +420,36 @@ function TabProxy:CreateDropdown(spec)
     local proxy
     local gate = initialGate()
 
+    -- v14.9.2: WindUI arma una fila por opcion al crear el dropdown (cada fila
+    -- son varios marcos, imagenes y conexiones). Con 30+ opciones eso son
+    -- ~200 ms de un tiron: medido en la pestaña Filtros. Con listas largas se
+    -- crea solo la opcion actual y las demas filas se arman la primera vez que
+    -- el usuario pasa el mouse por arriba o hace clic, que es cuando hacen
+    -- falta. La lista chica no cambia.
+    local LAZY_AFTER = 10
+    local lazy = #values > LAZY_AFTER
+    local initialList
+    if lazy then
+        if multi and type(initial) == "table" then
+            initialList = {}
+            for index, option in ipairs(initial) do
+                initialList[index] = option
+            end
+        else
+            initialList = { type(initial) == "table" and initial[1] or initial }
+        end
+    else
+        initialList = values
+    end
+
     local native = createNative(self, "Dropdown", {
         Title            = spec.Name,
         Desc             = spec.Desc,
-        Values           = values,
+        Values           = initialList,
         Value            = initial,
         Multi            = multi,
         AllowNone        = false,
-        SearchBarEnabled = #values > 8,
+        SearchBarEnabled = (not lazy) and #values > 8 or false,
         Flag             = spec.Flag,
         Callback         = function(option)
             if not gate.armed then return end
@@ -437,6 +459,31 @@ function TabProxy:CreateDropdown(spec)
         end,
     })
     if not native then return nil end
+
+    if lazy then
+        local built = false
+        local function buildRows()
+            if built then return end
+            built = true
+            proxy._suppress = true
+            -- La barra de busqueda vive en el refresco; las listas largas la
+            -- recuperan al armar sus filas.
+            if native.SearchBarEnabled ~= nil then
+                native.SearchBarEnabled = #values > 8
+            end
+            pcall(function() native:Refresh(values) end)
+            task.delay(0, function()
+                proxy._suppress = false
+            end)
+        end
+        pcall(function()
+            local hitbox = native.UIElements and native.UIElements.Dropdown
+                or native.DropdownFrame and native.DropdownFrame.UIElements.Main
+            if not hitbox then return end
+            if hitbox.MouseEnter then hitbox.MouseEnter:Connect(buildRows) end
+            if hitbox.MouseButton1Click then hitbox.MouseButton1Click:Connect(buildRows) end
+        end)
+    end
 
     proxy = attach({ kind = "Dropdown", Flag = spec.Flag }, native, initial, function(value)
         local target = value
