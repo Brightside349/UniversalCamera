@@ -57,6 +57,13 @@ local function selectedClone()
     return clone, C.Selected
 end
 
+-- v14.13: logs de clones. Sirven para ver cuando un clon se reengancha al
+-- mismo modelo y cuando se rehace porque el jugador cambio de personaje.
+local LOG = "[UCam Clones]"
+local function log(fmt, ...)
+    print(LOG .. " " .. string.format(fmt, ...))
+end
+
 --- Ruta relativa de una instancia dentro del personaje ("Hat/Handle").
 -- Empareja original y clon aunque haya varias piezas con el mismo nombre.
 local function relativePath(model, inst)
@@ -172,10 +179,48 @@ local ROLE_ANCHOR = {
     rleg_low = "rleg", rleg_foot = "rleg",
 }
 
+--- Firma de una parte para reconocer el mismo diseño. Si cambia la malla
+-- (Sonic -> Tails, por ejemplo) la parte es otra aunque se llame igual.
+local function partSignature(part)
+    if part:IsA("MeshPart") then
+        return "m:" .. tostring(part.MeshId)
+    end
+    return string.format("p:%s:%.2f:%.2f:%.2f",
+        part.ClassName, part.Size.X, part.Size.Y, part.Size.Z)
+end
+
+--- v14.13: comprueba que el personaje nuevo sea del MISMO diseño que el
+-- modelo del clon. Antes se emparejaba por rol (Head, Torso...) y al pasar
+-- de Sonic a Tails las piezas de Tails se movian con el rig de Sonic: el
+-- clon se veia desarmado y en la pose del emote.
+local function designMatches(model, char)
+    local byPath = {}
+    for _, desc in ipairs(char:GetDescendants()) do
+        if desc:IsA("BasePart") then
+            byPath[relativePath(char, desc)] = desc
+        end
+    end
+
+    local total, same = 0, 0
+    for _, desc in ipairs(model:GetDescendants()) do
+        if desc:IsA("BasePart") then
+            total = total + 1
+            local other = byPath[relativePath(model, desc)]
+            if other and partSignature(other) == partSignature(desc) then
+                same = same + 1
+            end
+        end
+    end
+
+    if total == 0 then return false end
+    return (same / total) >= 0.6
+end
+
 --- Empareja las partes del MODELO DEL CLON (diseño que se conserva) con las
 -- partes del personaje actual del jugador. Primero por ruta exacta, luego
 -- por rol de rig y, si no hay equivalente, la parte se mueve rígida junto a
 -- su parte de apoyo (así un antebrazo no se queda flotando).
+-- v14.13: solo si el diseño es el mismo (ver designMatches).
 local function buildDesignPairs(model, char)
     local byPath, byRole = {}, {}
     for _, desc in ipairs(char:GetDescendants()) do
@@ -250,9 +295,12 @@ end
 --- Reengancha un clon al personaje actual de su jugador SIN tocar su modelo.
 local function rebindDesign(clone, char, root)
     if not (clone and clone.model and clone.model.Parent and char and root) then return false end
+    if not designMatches(clone.model, char) then return false end
     clone._lastRebind = char
     local newPairs = buildDesignPairs(clone.model, char)
     if #newPairs == 0 then return false end
+    log("clon %02d: sigue el movimiento del mismo modelo (%d partes)",
+        clone.index or 0, #newPairs)
     clone.pairs         = newPairs
     clone.sourceChar    = char
     clone.sourceRoot    = root
@@ -661,7 +709,17 @@ local function updateClones(dt)
                 and clone._lastRebind ~= player.Character then
             local newChar, _, newRoot = sourceCharacter(player)
             if newChar and newRoot then
-                rebindDesign(clone, newChar, newRoot)
+                local rebound = rebindDesign(clone, newChar, newRoot)
+                if not rebound and C.KeepDesign then
+                    -- Otro modelo (Sonic -> Tails): se rehace el clon con el
+                    -- diseño nuevo. Conservar la malla vieja desarmaba el
+                    -- cuerpo en la pose del emote.
+                    log("clon %02d: el jugador usa otro modelo; se rehace el clon",
+                        clone.index or 0)
+                    rebuildOne(clone, newChar, newRoot)
+                    model = clone.model
+                end
+                clone._lastRebind = newChar
                 char = clone.sourceChar
             else
                 clone._lastRebind = player.Character
@@ -1135,6 +1193,11 @@ function UCam.rebuildClonesFor(player, force)
             local ok
             if C.KeepDesign and not force then
                 ok = rebindDesign(clone, char, root)
+                if not ok then
+                    log("clon %02d: otro modelo o rig distinto; se rehace el clon",
+                        clone.index or 0)
+                    ok = rebuildOne(clone, char, root)
+                end
             else
                 ok = rebuildOne(clone, char, root)
             end
@@ -1173,7 +1236,9 @@ function UCam.setClonesKeepDesign(enabled)
         for _, clone in ipairs(C.Items) do
             local char, _, root = sourceCharacter(clone.source)
             if char and char ~= clone.sourceChar then
-                rebindDesign(clone, char, root)
+                if not rebindDesign(clone, char, root) then
+                    rebuildOne(clone, char, root)
+                end
             end
         end
     end

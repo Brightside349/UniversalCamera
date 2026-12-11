@@ -139,7 +139,7 @@ function UCam.build_bodycolor(Window)
     Tab:CreateSection("Moño (accesorio local)")
     Tab:CreateParagraph({
         Title = "Moño rosa",
-        Content = "Pone un moño rosa redondeado (dos lazos, nudo y colas) sobre la cabeza. Elige a quién en «Jugador del moño»: tu personaje u otro jugador. Funciona en cualquier rig, incluido Kolossos y los demás EXE: si el modelo no tiene una parte Head, usa su hueso Head para seguir la animación, y el tamaño sale del radio de la cabeza. Solo lo ves tú y se quita al desactivar el interruptor.",
+        Content = "Pone un moño rosa sobre la cabeza. Elige a quién en «Jugador del moño»: tu personaje u otro jugador. Funciona en cualquier rig, incluido Kolossos y los demás EXE: usa el hueso Head para seguir la animación y se apoya en el cráneo, no encima del pelo. Si quieres un moño real, pega el ID de un modelo de la Marketplace en «ID del moño» y pulsa «Usar ese moño»; se descarga como modelo y se ancla igual. Solo lo ves tú y se quita al desactivar el interruptor.",
     })
     -- v14.11: el moño se puede poner a otro jugador (solo lo ves tu).
     local function bowPlayerNames()
@@ -187,6 +187,25 @@ function UCam.build_bodycolor(Window)
         Flag = "BodyHairBowScale",
         Callback = function(value)
             UCam.setHairBowScale(value)
+        end,
+    })
+    -- v14.13: moño real de la Marketplace. Se descarga como modelo (igual
+    -- que los props) y se ancla al hueso Head. 0 = moño incluido.
+    local bowAssetInput = ""
+    Tab:CreateInput({
+        Name = "ID del moño (Marketplace)",
+        PlaceholderText = "Ej: 1290033 (vacío = moño incluido)",
+        RemoveTextAfterFocusLost = false,
+        Flag = "BodyHairBowAsset",
+        Callback = function(text)
+            bowAssetInput = tostring(text or "")
+        end,
+    })
+    Tab:CreateButton({
+        Name = "🎀 Usar ese moño",
+        Callback = function()
+            local ok, msg = UCam.setHairBowAsset(bowAssetInput)
+            UCam.notify("Cuerpo", msg, 5, { important = not ok })
         end,
     })
     Tab:CreateButton({

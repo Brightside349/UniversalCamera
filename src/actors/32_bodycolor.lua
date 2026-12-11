@@ -376,9 +376,11 @@ local function getPartsForSelection(character, selection)
             log("%s: '%s' tiene %d partes segun los huesos del rig",
                 character:GetFullName(), tostring(selection), #parts)
         else
-            parts = allBodyParts(character)
-            log("%s no tiene la parte '%s' ni huesos utiles: se pintan las %d partes del rig",
-                character:GetFullName(), tostring(selection), #parts)
+            -- v14.13: si no hay grupo no se pinta TODO el cuerpo. Pintar
+            -- todo con una seleccion suelta fue lo que hacia que Kolossos
+            -- se viera entero de rosa al elegir una sola parte.
+            log("%s no tiene la parte '%s' ni huesos utiles: no se pinta nada",
+                character:GetFullName(), tostring(selection))
         end
     end
 
@@ -802,17 +804,20 @@ UCam.BodyBow = UCam.BodyBow or {
     _sourceLogged = nil,
     TargetName = nil, -- nil = tu personaje; si no, el Name del jugador
     _target = nil,
+    -- v14.13: ID de un moño de la Marketplace. 0 = moño incluido.
+    AssetId = 0,
+    _asset = nil,
 }
 
 -- v14.12: moño redondeado. Cada lazo es un elipsoide (no una tabla) y
 -- las colas van cortas y detras de la cabeza, asi no parece una antena.
 -- Los tamanos van en unidades del radio de la cabeza (M).
 local BOW_SPECS = {
-    { Name = "LazoIzq", Size = Vector3.new(0.74, 0.52, 0.26), Offset = Vector3.new(-0.38, 0.16, 0),       Roll =  16, Shape = Enum.PartType.Ball },
-    { Name = "LazoDer", Size = Vector3.new(0.74, 0.52, 0.26), Offset = Vector3.new( 0.38, 0.16, 0),       Roll = -16, Shape = Enum.PartType.Ball },
-    { Name = "Nudo",    Size = Vector3.new(0.32, 0.32, 0.36), Offset = Vector3.new(0, 0.12, 0.05),                          Shape = Enum.PartType.Ball },
-    { Name = "ColaIzq", Size = Vector3.new(0.18, 0.56, 0.14), Offset = Vector3.new(-0.17, -0.20, -0.30), Roll =  12 },
-    { Name = "ColaDer", Size = Vector3.new(0.18, 0.56, 0.14), Offset = Vector3.new( 0.17, -0.20, -0.30), Roll = -12 },
+    { Name = "LazoIzq", Size = Vector3.new(0.66, 0.42, 0.20), Offset = Vector3.new(-0.34, 0.10, 0.02), Roll =  24, Shape = Enum.PartType.Ball },
+    { Name = "LazoDer", Size = Vector3.new(0.66, 0.42, 0.20), Offset = Vector3.new( 0.34, 0.10, 0.02), Roll = -24, Shape = Enum.PartType.Ball },
+    { Name = "Nudo",    Size = Vector3.new(0.26, 0.26, 0.28), Offset = Vector3.new(0, 0.08, 0.09),                          Shape = Enum.PartType.Ball },
+    { Name = "ColaIzq", Size = Vector3.new(0.13, 0.30, 0.10), Offset = Vector3.new(-0.13, -0.10, -0.10), Roll =  10 },
+    { Name = "ColaDer", Size = Vector3.new(0.13, 0.30, 0.10), Offset = Vector3.new( 0.13, -0.10, -0.10), Roll = -10 },
 }
 
 --- Radio de la cabeza a partir de los huesos: distancia del hueso Head al
@@ -865,6 +870,17 @@ end
 -- v14.12: altura y ancho reales de la cabeza, sacados de las partes que
 -- cuelgan del hueso Head. Se recalculan una vez por segundo, no por frame.
 local headMetrics = setmetatable({}, { __mode = "k" })
+
+--- Valor de la lista que deja fuera el N% mas alto. Sirve para medir la
+-- cabeza sin contar las puas grandes del pelo (en Kolossos una pua llega
+-- muy por encima del craneo y ponia el moño flotando sobre las antenas).
+local function percentile(values, p)
+    if #values == 0 then return nil end
+    table.sort(values)
+    local index = math.clamp(math.floor(#values * p + 0.5), 1, #values)
+    return values[index]
+end
+
 local function headBox(character, headPos)
     local entry = headMetrics[character]
     local now = os.clock()
@@ -874,16 +890,27 @@ local function headBox(character, headPos)
 
     local top, half = nil, nil
     local parts = rigGroups(character)["Cabeza"]
-    if parts and #parts > 0 then
+    if parts and #parts > 1 then
         local cx = 0
         for _, part in ipairs(parts) do cx += part.Position.X end
         cx = cx / #parts
+        local halves = {}
+        local biggest, biggestVolume = nil, nil
         for _, part in ipairs(parts) do
-            local t = part.Position.Y + part.Size.Y * 0.5 - headPos.Y
-            if not top or t > top then top = t end
-            local w = math.abs(part.Position.X - cx) + part.Size.X * 0.5
-            if not half or w > half then half = w end
+            halves[#halves + 1] = math.abs(part.Position.X - cx) + part.Size.X * 0.5
+            local size = part.Size
+            local volume = size.X * size.Y * size.Z
+            if not biggestVolume or volume > biggestVolume then
+                biggest, biggestVolume = part, volume
+            end
         end
+        -- v14.13: el tope de la cabeza es el de la pieza mas grande (el
+        -- craneo). Las puas del pelo son finas y altas y ponian el moño
+        -- flotando sobre las puntas.
+        if biggest then
+            top = biggest.Position.Y + biggest.Size.Y * 0.5 - headPos.Y
+        end
+        half = percentile(halves, 0.75)
     end
 
     headMetrics[character] = { time = now, top = top, half = half }
@@ -900,9 +927,12 @@ local function bowAnchor(character)
         if ok and typeof(cf) == "CFrame" then
             local top, half = headBox(character, cf.Position)
             local m = math.clamp(half or headRadius(character) or 1, 0.6, 2)
-            local lift = (top or (m * 1.4)) + 0.04 * m
+            -- v14.13: el moño se apoya en el craneo (no encima del pelo):
+            -- baja un poco respecto al borde medido y se adelanta apenas.
+            local lift = (top or (m * 1.4)) - 0.06 * m
+            local forward = 0.10 * m
             local turn = rot or cf.Rotation
-            return CFrame.new(cf.Position + turn.UpVector * lift) * turn,
+            return CFrame.new(cf.Position + turn.UpVector * lift + turn.LookVector * forward) * turn,
                 m, "hueso " .. bone.Name
         end
     end
@@ -915,6 +945,109 @@ local function bowAnchor(character)
             m, "parte " .. part.Name
     end
     return nil
+end
+
+-- ============================================================
+-- v14.13: MOÑO DE LA MARKETPLACE
+-- El modulo de props ya trae modelos con game:GetObjects, asi que el moño
+-- tambien puede ser un modelo real de la Marketplace. Se ancla al hueso
+-- Head igual que el moño incluido: el modelo queda anclado y se mueve con
+-- PivotTo cada frame, asi que no se desarma al caminar.
+-- ============================================================
+
+local function loadBowAsset(assetId)
+    local id = math.floor(tonumber(assetId) or 0)
+    if id <= 0 then return nil end
+
+    local ok, results = pcall(function()
+        return game:GetObjects("rbxassetid://" .. id)
+    end)
+    if not ok or type(results) ~= "table" or #results == 0 then
+        log("moño: no se pudo descargar el asset %d", id)
+        return nil
+    end
+
+    local model = results[1]
+    if not model then return nil end
+
+    local size
+    if model:IsA("Model") then
+        local okSize, extents = pcall(function() return model:GetExtentsSize() end)
+        if okSize then size = extents end
+    elseif model:IsA("BasePart") then
+        size = model.Size
+    end
+    if not size or size.X <= 0 or size.Y <= 0 then
+        pcall(function() model:Destroy() end)
+        log("moño: el asset %d no tiene un modelo util", id)
+        return nil
+    end
+
+    local doomed = {}
+    local function prepare(obj)
+        if obj:IsA("BasePart") then
+            obj.Anchored = true
+            obj.CanCollide = false
+            obj.CanQuery = false
+            obj.CanTouch = false
+            obj.Massless = true
+        elseif obj:IsA("Script") or obj:IsA("LocalScript") then
+            doomed[#doomed + 1] = obj
+        end
+    end
+    prepare(model)
+    for _, desc in ipairs(model:GetDescendants()) do
+        prepare(desc)
+    end
+    for _, desc in ipairs(doomed) do
+        pcall(function() desc:Destroy() end)
+    end
+
+    model.Name = "UCamHairBowAsset"
+    model.Parent = workspace
+    log("moño: asset %d cargado (%.2f x %.2f studs)", id, size.X, size.Y)
+    return { model = model, size = size, scale = nil }
+end
+
+--- Coloca el modelo del moño encima del craneo. El ancla cf ya viene en
+-- la superficie de la cabeza y gira con el cuerpo.
+local function updateAssetBow(asset, cf, m, userScale)
+    local model = asset.model
+    if not (model and model.Parent) then return end
+    local base = asset.size
+    if not base or base.X <= 0 then return end
+
+    local scale = math.clamp((1.9 * m) / base.X, 0.01, 50) * (userScale or 1)
+    if not asset.scale or math.abs(scale - asset.scale) > asset.scale * 0.02 then
+        asset.scale = scale
+        if model:IsA("Model") then
+            pcall(function() model:ScaleTo(scale) end)
+        elseif model:IsA("BasePart") then
+            pcall(function() model.Size = base * scale end)
+        end
+    end
+
+    local height = base.Y * scale
+    local target = CFrame.new(cf.Position - cf.UpVector * (height * 0.30)) * cf.Rotation
+    pcall(function()
+        if model:IsA("Model") then
+            model:PivotTo(target)
+        elseif model:IsA("BasePart") then
+            model.CFrame = target
+        end
+    end)
+end
+
+--- Usa un moño de la Marketplace por ID. 0 vuelve al moño incluido.
+function UCam.setHairBowAsset(assetId)
+    local B = UCam.BodyBow
+    B.AssetId = math.floor(tonumber(assetId) or 0)
+    if B.AssetId < 0 then B.AssetId = 0 end
+    log("moño: asset configurado en %d", B.AssetId)
+    if B.Enabled then
+        return UCam.setHairBow(true)
+    end
+    return true, B.AssetId > 0 and "Moño de Marketplace listo." or "Moño incluido listo."
 end
 
 --- Cambia el tamano del moño sin recrearlo (se aplica en el siguiente frame).
@@ -939,6 +1072,10 @@ function UCam.setHairBow(enabled, target)
     if B._model then
         pcall(function() B._model:Destroy() end)
         B._model = nil
+    end
+    if B._asset then
+        if B._asset.model then pcall(function() B._asset.model:Destroy() end) end
+        B._asset = nil
     end
     B._sourceLogged = nil
 
@@ -971,10 +1108,24 @@ function UCam.setHairBow(enabled, target)
         return false, "Sin personaje para poner el moño."
     end
 
-    local model = Instance.new("Model")
-    model.Name = "UCamHairBow"
-    model.Parent = workspace
-    B._model = model
+    -- v14.13: si hay un ID de Marketplace se usa ese modelo. Si la descarga
+    -- falla, se arma el moño incluido y queda en el log.
+    if (tonumber(B.AssetId) or 0) > 0 then
+        local asset = loadBowAsset(B.AssetId)
+        if asset then
+            B._asset = asset
+        else
+            log("moño: se usa el moño incluido en vez del asset %d", B.AssetId)
+        end
+    end
+
+    local model = nil
+    if not B._asset then
+        model = Instance.new("Model")
+        model.Name = "UCamHairBow"
+        model.Parent = workspace
+        B._model = model
+    end
 
     for _, spec in ipairs(BOW_SPECS) do
         local part = Instance.new("Part")
@@ -1027,6 +1178,10 @@ function UCam.setHairBow(enabled, target)
         if B._sourceLogged ~= source then
             B._sourceLogged = source
             log("moño anclado a %s (radio de cabeza %.2f)", source, m)
+        end
+        if B._asset then
+            updateAssetBow(B._asset, cf, m, B.Scale)
+            return
         end
         local size = m * B.Scale
         for _, entry in ipairs(B._parts) do
