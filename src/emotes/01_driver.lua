@@ -148,6 +148,37 @@ local function syncAnimates(state)
     end
 end
 
+--- Escribe la pose actual en las juntas enlazadas.
+-- v14.10: se puede llamar sin avanzar el tiempo. Es lo que usa el repaso
+-- tardio para jugadores ajenos, cuya animacion la replica el servidor y
+-- puede pisar la escritura de PreSimulation antes de dibujar el frame.
+local function applyFrame(state)
+    local clip = state.clip
+    local alpha = 1
+    if state.fade > 0 then
+        alpha = math.min(1, state.time / state.fade)
+    end
+    local elapsed = state.time
+    if clip.duration > 0 then
+        elapsed = elapsed % clip.duration
+    end
+
+    local buffer = state.buffer
+    Codec.sample(clip, elapsed, buffer)
+
+    for index = 1, clip.count do
+        local motor = state.targets[index]
+        if motor and motor.Parent then
+            local cf = buffer[index]
+            if alpha < 1 then
+                motor.Transform = CFrame.new():Lerp(cf, alpha)
+            else
+                motor.Transform = cf
+            end
+        end
+    end
+end
+
 --- Para el baile y deja el rig como estaba.
 -- @return true si habia algo en marcha
 function Driver.stop()
@@ -157,6 +188,9 @@ function Driver.stop()
 
     if state.conn then
         state.conn:Disconnect()
+    end
+    if state.lateConn then
+        state.lateConn:Disconnect()
     end
     for index = 1, state.clip.count do
         local motor = state.targets[index]
@@ -190,6 +224,10 @@ function Driver.start(character, clip, options)
         speed = speed < 0.1 and 0.1 or (speed > 4 and 4 or speed),
         loop = options.Loop ~= false,
         fade = options.Fade or 0.15,
+        -- v14.10: repaso en RenderStepped. Necesario cuando el rig no es
+        -- tuyo: el servidor replica su animacion y puede sobrescribir el
+        -- Transform justo antes de dibujar.
+        late = options.Late == true,
         animate = {},
         rescan = 0,
         matched = 0,
@@ -264,29 +302,16 @@ function Driver.start(character, clip, options)
 
         -- El fundido mide desde que empezo el baile, no desde la vuelta del
         -- loop: si no, cada vuelta volvia a arrancar desde la pose de reposo.
-        local alpha = 1
-        if state.fade > 0 then
-            alpha = math.min(1, elapsed / state.fade)
-        end
-        if clip.duration > 0 then
-            elapsed = elapsed % clip.duration
-        end
-
-        local buffer = state.buffer
-        Codec.sample(clip, elapsed, buffer)
-
-        for index = 1, clip.count do
-            local motor = state.targets[index]
-            if motor and motor.Parent then
-                local cf = buffer[index]
-                if alpha < 1 then
-                    motor.Transform = CFrame.new():Lerp(cf, alpha)
-                else
-                    motor.Transform = cf
-                end
-            end
-        end
+        applyFrame(state)
     end)
+
+    if state.late then
+        state.lateConn = RunService.RenderStepped:Connect(function()
+            if Driver._state == state then
+                applyFrame(state)
+            end
+        end)
+    end
 
     Driver._state = state
     return true, ("%d/%d articulaciones bailando."):format(matched, clip.count), detail
@@ -331,6 +356,8 @@ function Driver.status()
         speed = state.speed,
         loop = state.loop,
         animateDisabled = next(state.animate) ~= nil,
+        animateCount = #animateScripts(state.character),
+        late = state.late == true,
         elapsed = state.time,
     }
 end

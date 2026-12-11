@@ -39,6 +39,51 @@ local RETRY_EVERY = 1
 local watchAccum = 0
 local retryAccum = 0
 
+-- ============================================================
+-- v14.10: LOGS DE DIAGNOSTICO
+-- Se encienden con E.Debug (por defecto si) y se apagan en la pestana
+-- Emotes. Cada linea lleva el prefijo [UCam Emotes] para filtrar en la
+-- consola (F9). No se escribe nada por frame: solo al pulsar, al detectar
+-- un rig y cuando el baile se pierde.
+-- ============================================================
+local LOG = "[UCam Emotes]"
+local function log(fmt, ...)
+    if not E.Debug then return end
+    print(LOG .. " " .. string.format(fmt, ...))
+end
+local function logWarn(fmt, ...)
+    if not E.Debug then return end
+    warn(LOG .. " " .. string.format(fmt, ...))
+end
+
+--- Resumen corto de un rig para los logs.
+local function describe(character)
+    if not character then return "sin rig" end
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    local motors, animate = 0, 0
+    for _, d in ipairs(character:GetDescendants()) do
+        if d:IsA("Motor6D") then motors += 1 end
+        if d.Name == "Animate" then animate += 1 end
+    end
+    return ("%s [%s] Humanoid=%s Motor6D=%d Animate=%d atributoCharacter=%s"):format(
+        character:GetFullName(), character.ClassName,
+        humanoid and "si" or "no", motors, animate,
+        tostring(character:GetAttribute("Character")))
+end
+
+--- v14.10: recuerda que el usuario pidio bailar y que el rig aun no
+-- estaba listo. El vigilante lo reintenta durante 10 s.
+local function rememberPending(player)
+    if not player or player == UCam.player then return end
+    -- Si ya estaba pendiente, no se alarga la ventana: 10 s en total.
+    local nuevo = E._pendingTarget ~= player.Name or os.clock() > (E._pendingUntil or 0)
+    E._pendingTarget = player.Name
+    if nuevo then
+        E._pendingUntil = os.clock() + 10
+        logWarn("objetivo %s sin rig utilizable; se reintenta solo durante 10 s", player.Name)
+    end
+end
+
 -- El juego usa rigs con Humanoid (y a veces AnimationController para
 -- huesos sueltos). Se busca por clase, sin asumir la jerarquia: misma
 -- regla que visuals/25_slowmo.
@@ -58,6 +103,24 @@ local function animatorOf(character)
     return nil
 end
 
+--- Nombre de un baile sin espacios ni signos, en minusculas: "Metal Sonic"
+-- y "MetalSonic" cuentan como el mismo personaje.
+local function plainKey(name)
+    if type(name) ~= "string" then return "" end
+    return (name:gsub("[%s_%-%.]", "")):lower()
+end
+
+local function danceKeyFor(name)
+    if type(name) ~= "string" or name == "" then return nil end
+    if E.Dances[name] then return name end
+    local want = plainKey(name)
+    if want == "" then return nil end
+    for key in pairs(E.Dances) do
+        if plainKey(key) == want then return key end
+    end
+    return nil
+end
+
 --- Nombre del personaje segun el juego.
 -- El Animate del personaje lee Parent:GetAttribute("Character"), asi que
 -- esa es la fuente. ASUMPTION: si el juego no marca el modelo, se acepta
@@ -65,9 +128,10 @@ end
 local function characterKey(character)
     if not character then return nil end
     local attr = character:GetAttribute("Character")
-    if type(attr) == "string" and attr ~= "" then return attr end
-    if E.Dances[character.Name] then return character.Name end
-    return nil
+    if type(attr) == "string" and attr ~= "" then
+        return danceKeyFor(attr) or attr
+    end
+    return danceKeyFor(character.Name)
 end
 
 --- Si el rig ya tiene articulaciones que el driver puede escribir.
@@ -92,16 +156,32 @@ end
 
 local function folderRig(player)
     local folder = rigFolder()
-    if not folder then return nil end
+    if not folder then
+        log("rig de %s: no existe Workspace.Players", player.Name)
+        return nil
+    end
     local byName = folder:FindFirstChild(player.Name)
     if byName and byName:IsA("Model") and hasMotors(byName) then
+        log("rig de %s: Workspace.Players.%s por nombre", player.Name, byName.Name)
         return byName
     end
     for _, model in ipairs(folder:GetChildren()) do
-        if model:IsA("Model") and model.Name == player.Name and hasMotors(model) then
-            return model
+        if model:IsA("Model") and hasMotors(model) then
+            local owner = model:GetAttribute("Owner") or model:GetAttribute("Player") or model:GetAttribute("UserId")
+            if model.Name == player.Name
+                or owner == player.Name
+                or owner == player.UserId then
+                log("rig de %s: %s por atributo/nombre", player.Name, model:GetFullName())
+                return model
+            end
+            local humanoid = model:FindFirstChildOfClass("Humanoid")
+            if humanoid and humanoid.DisplayName ~= "" and humanoid.DisplayName == player.DisplayName then
+                log("rig de %s: %s por DisplayName", player.Name, model:GetFullName())
+                return model
+            end
         end
     end
+    logWarn("rig de %s: Workspace.Players no tiene un modelo con Motor6D (%d hijos)", player.Name, #folder:GetChildren())
     return nil
 end
 
@@ -112,21 +192,28 @@ local function resolveRig(player)
     local direct = player.Character
     local folder = folderRig(player)
     if folder and folder == direct then
+        log("rig de %s: Workspace.Players y Player.Character son el mismo modelo", player.Name)
         return folder
     end
     if folder and characterKey(folder) then
+        log("rig de %s: se usa el de Workspace.Players (%s)", player.Name, describe(folder))
         return folder
     end
     local directLive = direct and direct.Parent and hasMotors(direct)
     if directLive and characterKey(direct) then
+        log("rig de %s: se usa Player.Character (%s)", player.Name, describe(direct))
         return direct
     end
     if folder then
+        logWarn("rig de %s: Workspace.Players sin atributo Character; se usa igual", player.Name)
         return folder
     end
     if directLive then
+        logWarn("rig de %s: Player.Character sin atributo Character; se usa igual", player.Name)
         return direct
     end
+    log("rig de %s: aun no hay modelo (Character=%s, Workspace.Players=%s)", player.Name,
+        direct and "si" or "no", folder and "si" or "no")
     return direct
 end
 
@@ -182,24 +269,39 @@ local function playLocal(character, key, packPath, player)
         return false, "El personaje cambió mientras se cargaba el baile."
     end
 
+    local isOther = player ~= UCam.player
     local ok, message, detail = UCam.EmoteDriver.start(character, clip, {
         Speed = E.Speed or 1,
         Loop = E.Loop == true,
         Fade = 0.15,
+        -- v14.10: en otro jugador el servidor replica la animacion y puede
+        -- pisar el Transform antes de dibujar; el driver lo reescribe tambien
+        -- en RenderStepped. En tu personaje no hace falta.
+        Late = isOther,
         onEnd = function()
             E._character, E._mode, E._key, E._restore = nil, nil, nil, nil
+            E._pendingTarget = nil
         end,
-        onLost = function()
+        onLost = function(oldCharacter)
             -- El juego se llevo el rig (rehizo el modelo): el watchdog lo
             -- vuelve a enganchar cuando el nuevo este listo.
+            logWarn("se perdio el rig de %s; el vigilante lo reengancha cuando aparezca",
+                oldCharacter and oldCharacter:GetFullName() or "?")
             E._character, E._mode = nil, nil
         end,
     })
     if not ok then
+        logWarn("baile local de %s sobre %s fallo: %s", key, character:GetFullName(), tostring(message))
         return false, message
     end
 
     E._character, E._mode, E._match = key, "local", detail
+    local missing = "ninguna"
+    if detail and detail.missing and #detail.missing > 0 then
+        missing = table.concat(detail.missing, ", ")
+    end
+    log("bailando %s sobre %s: %d/%d juntas, faltan: %s, escritura tardia=%s",
+        key, character:GetFullName(), detail.matched, detail.total, missing, tostring(isOther))
     return true, ("%s: bailando en tu cliente (%s)"):format(key, tostring(message))
 end
 
@@ -238,6 +340,8 @@ local function playAsset(character, key, dance)
 
     -- Un track sin datos no lanza error: carga vacio (Length 0) y el baile
     -- simplemente no se ve. Se avisa una sola vez.
+    log("baile por asset de %s sobre %s: %s", key, character:GetFullName(), tostring(dance.AnimationId))
+
     task.delay(1, function()
         if E._track == track and track.Length == 0 then
             warn(("[UCam] El baile de %s no reporta duración."):format(key))
@@ -263,23 +367,35 @@ end
 function UCam.playEmote(keyOverride, playerOverride)
     local player = playerOverride or targetPlayer()
     if not player then
+        logWarn("playEmote: el objetivo '%s' no esta en Players", tostring(E.Target))
         return false, "El jugador elegido ya no está en la partida."
     end
 
+    local isOther = player ~= UCam.player
+    log("playEmote: objetivo=%s (otro jugador=%s), E.Target=%s, baile pedido=%s",
+        player.Name, tostring(isOther), tostring(E.Target), tostring(keyOverride))
+
     local character = resolveRig(player)
     if not character or not character.Parent then
+        rememberPending(player)
         return false, "Sin personaje todavía."
     end
 
     local key = keyOverride or characterKey(character)
     if not key then
+        rememberPending(player)
+        logWarn("playEmote: %s no tiene atributo Character ni nombre de baile (%s)",
+            player.Name, describe(character))
         return false, "El personaje no está marcado con el atributo \"Character\"."
     end
 
     local dance = E.Dances[key]
     if not dance then
+        logWarn("playEmote: no hay baile configurado para la clave '%s' de %s", tostring(key), player.Name)
         return false, ("No hay baile configurado para %s."):format(tostring(key))
     end
+
+    log("playEmote: baile=%s, origen=%s, rig=%s", key, isLocalSource() and "local" or "asset", describe(character))
 
     release()
     UCam.EmoteDriver.stop()
@@ -301,7 +417,10 @@ function UCam.playEmote(keyOverride, playerOverride)
     if ok then
         E._key = key
         E._restore = true
-        E._targetName = (player ~= UCam.player) and player.Name or nil
+        E._targetName = isOther and player.Name or nil
+        E._pendingTarget = nil
+    else
+        logWarn("playEmote: fallo el baile %s sobre %s: %s", key, player.Name, tostring(message))
     end
     return ok, message
 end
@@ -419,7 +538,12 @@ end
 --- Engancha el personaje actual (muerte, movimiento, cambio de personaje).
 function UCam.attachEmoteCharacter(character)
     character = character or (UCam.player and (resolveRig(UCam.player) or UCam.player.Character))
-    if not character then return false end
+    if not character then
+        log("attachEmoteCharacter: sin personaje local")
+        return false
+    end
+    log("attachEmoteCharacter: %s (Character=%s, Skin=%s)", describe(character),
+        tostring(character:GetAttribute("Character")), tostring(character:GetAttribute("Skin")))
     if watchedCharacter == character then
         local humanoid = character:FindFirstChildOfClass("Humanoid")
         if humanoid and humanoid ~= watchedHumanoid then
@@ -503,6 +627,28 @@ UCam.trackConnection(RunService.Heartbeat:Connect(function(dt)
         if E._key then UCam.stopEmote() end
         E.Target = nil
         return
+    end
+
+    -- v14.10: si se pulso el baile sobre otro jugador antes de que su rig
+    -- estuviera listo, se reintenta unos segundos.
+    if E._pendingTarget then
+        if os.clock() > (E._pendingUntil or 0) then
+            logWarn("se agoto el reintento del baile pendiente en %s", E._pendingTarget)
+            E._pendingTarget = nil
+        else
+            local pendingPlayer = Players:FindFirstChild(E._pendingTarget)
+            if not pendingPlayer then
+                E._pendingTarget = nil
+            else
+                retryAccum = retryAccum + WATCH_EVERY
+                if retryAccum >= RETRY_EVERY then
+                    retryAccum = 0
+                    log("reintento del baile pendiente en %s", E._pendingTarget)
+                    UCam.playEmote(nil, pendingPlayer)
+                end
+            end
+            return
+        end
     end
 
     if not E._restore or not E._key then return end

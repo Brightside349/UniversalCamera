@@ -44,6 +44,18 @@ function UCam.build_emotes(Window)
     })
 
     Tab:CreateToggle({
+        Name = "🧪 Logs de diagnóstico en consola (F9)",
+        CurrentValue = E.Debug,
+        Flag = "UCamEmoteDebug",
+        Callback = function(value)
+            E.Debug = value == true
+            if E.Debug then
+                print("[UCam Emotes] logs activados. Pulsa Bailar ahora o cambia de objetivo para ver el detalle.")
+            end
+        end,
+    })
+
+    Tab:CreateToggle({
         Name = "Bailar al equipar el personaje",
         CurrentValue = E.AutoPlay,
         Flag = "UCamEmoteAutoPlay",
@@ -250,7 +262,7 @@ function UCam.build_emotes(Window)
     Tab:CreateSection("Personajes con baile")
     Tab:CreateParagraph({
         Title = "Bailes cargados",
-        Content = "Amy, Sonic, Knuckles y Cream. El personaje se detecta por el atributo \"Character\" del modelo (el mismo que usa el Animate del juego); si el juego no lo marca, se acepta el nombre del modelo cuando coincide.",
+        Content = "Amy, Sonic, Knuckles, Cream y Metal Sonic. El personaje se detecta por el atributo \"Character\" del modelo (el mismo que usa el Animate del juego); si el juego no lo marca, se acepta el nombre del modelo cuando coincide.",
     })
     Tab:CreateDropdown({
         Name = "Origen del baile",

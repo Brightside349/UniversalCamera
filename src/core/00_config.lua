@@ -342,6 +342,10 @@ UCam.Emotes = {
     Loop         = true,      -- repetir hasta cancelar
     Speed        = 1,         -- 0.25 a 2, multiplica el ritmo del clip
     Key          = "G",       -- nombre de Enum.KeyCode, configurable
+    -- v14.10: logs de diagnostico en la consola (F9) para ver por que un
+    -- baile no arranca o por que no se ve en otro jugador. Se apaga en la
+    -- pestana Emotes.
+    Debug        = true,
     -- "local" = el baile empaquetado viaja dentro de UCam y lo maneja
     -- EmoteDriver (cualquier juego, sin permisos de assets).
     -- "asset" = AnimationId por el Animator, solo en experiencias
@@ -356,6 +360,10 @@ UCam.Emotes = {
         Knuckles = { Pack = "emotes/knuckles.lua" },
         -- Rat Dance real (asset 119386711855761) adaptado al rig de Cream.
         Cream    = { Pack = "emotes/cream.lua" },
+        -- Clip R15 de 0,6 s (asset 113552953347762) adaptado al rig de Metal
+        -- Sonic del juego (Waist/Torso/Head, brazos Larm1..Rhand, piernas
+        -- Lleg1..Rfoot).
+        MetalSonic = { Pack = "emotes/metalsonic.lua" },
     },
     _track     = nil,
     _anim      = nil,
@@ -366,6 +374,10 @@ UCam.Emotes = {
     _restore   = nil,
     _targetName = nil,
     _preparing = false,
+    -- v14.10: si el rig del objetivo aun no existe, se reintenta solo
+    -- durante unos segundos en vez de fallar para siempre al pulsar.
+    _pendingTarget = nil,
+    _pendingUntil = 0,
 }
 
 -- ============================================================
@@ -1062,7 +1074,7 @@ UCam.BodyColor = {
     TargetSelectedPart = "Todo",   -- v7: parte seleccionada para colorear a otros jugadores
     PartOptions = { "Cabeza", "Torso", "Brazo Izq.", "Brazo Der.", "Pierna Izq.", "Pierna Der.", "Accesorios", "Todo" },
     Presets = {},               -- presets guardados por el usuario
-    PresetOptions = { "Robot", "Fantasma", "Demonio", "Dorado", "Invisible", "Glitch" },
+    PresetOptions = { "Robot", "Fantasma", "Demonio", "Dorado", "Rosa", "Invisible", "Glitch" },
     RainbowEnabled = false,
     RainbowSpeed = 1.0,
     RainbowPart = "Todo",

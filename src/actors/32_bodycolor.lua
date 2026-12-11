@@ -49,6 +49,13 @@ local PRESETS = {
         Color = Color3.fromRGB(255, 215, 0),
         AllParts = true,
     },
+    -- v14.10: rosa plano para rigs EXE. El color se multiplica con la
+    -- textura de las pocas partes que la traen (ojos, detalles).
+    ["Rosa"] = {
+        Material = "SmoothPlastic",
+        Color = Color3.fromRGB(255, 105, 180),
+        AllParts = true,
+    },
     ["Invisible"] = {
         Transparency = 1.0,
         AllParts = true,
@@ -75,6 +82,59 @@ local function targetCharacter(target)
         return nil
     end
     return target.Character
+end
+
+-- v14.10: logs de la pestaña Cuerpo. Sirven para ver cuantas partes se
+-- pintan de verdad y si el rig usa nombres R6/R15 o no (los EXE no los usan).
+local LOG = "[UCam Cuerpo]"
+local function log(fmt, ...)
+    print(LOG .. " " .. string.format(fmt, ...))
+end
+
+--- Todas las partes visibles del rig (sin la raiz).
+local function allBodyParts(character)
+    local parts = {}
+    for _, part in ipairs(character:GetDescendants()) do
+        if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
+            table.insert(parts, part)
+        end
+    end
+    return parts
+end
+
+--- Primer hueso llamado Head del rig (los EXE usan huesos).
+local function headBone(character)
+    for _, desc in ipairs(character:GetDescendants()) do
+        if desc:IsA("Bone") and desc.Name:lower() == "head" then
+            return desc
+        end
+    end
+    return nil
+end
+
+--- Cabeza del rig: por nombre R6/R15, por hueso Head o por la parte mas alta.
+local function headPart(character)
+    local byName = character:FindFirstChild("Head", true)
+    if byName and byName:IsA("BasePart") then return byName end
+
+    local bone = headBone(character)
+    if bone then
+        local node = bone.Parent
+        while node and node ~= character do
+            if node:IsA("BasePart") then return node end
+            node = node.Parent
+        end
+    end
+
+    local highest = nil
+    for _, part in ipairs(character:GetDescendants()) do
+        if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
+            if not highest or part.Position.Y > highest.Position.Y then
+                highest = part
+            end
+        end
+    end
+    return highest
 end
 
 --- Nombre legible del objetivo (jugador o "Clon 03 · Nombre").
@@ -123,13 +183,9 @@ end
 
 local function getPartsForSelection(character, selection)
     local parts = {}
-    
+
     if selection == "Todo" then
-        for _, part in ipairs(character:GetDescendants()) do
-            if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
-                table.insert(parts, part)
-            end
-        end
+        parts = allBodyParts(character)
     elseif selection == "Accesorios" then
         for _, accessory in ipairs(character:GetChildren()) do
             if accessory:IsA("Accessory") then
@@ -139,6 +195,11 @@ local function getPartsForSelection(character, selection)
                 end
             end
         end
+    elseif selection == "Cabeza" then
+        -- v14.10: los rigs EXE (Kolossos, Tails Doll, Fleetway...) no tienen
+        -- una parte llamada Head; se busca por hueso o por la parte mas alta.
+        local head = headPart(character)
+        if head then table.insert(parts, head) end
     else
         -- Specific body part
         local partNames = PART_MAP[selection]
@@ -154,7 +215,15 @@ local function getPartsForSelection(character, selection)
             end
         end
     end
-    
+
+    -- v14.10: rig sin nombres R6/R15 (los EXE son Sphere.001, Cube.014...).
+    -- En vez de no pintar nada, se pinta el cuerpo entero. Queda en el log.
+    if #parts == 0 and selection ~= "Accesorios" and selection ~= "Todo" then
+        parts = allBodyParts(character)
+        log("%s no tiene la parte '%s' (rig no R6/R15): se pintan las %d partes del rig",
+            character:GetFullName(), tostring(selection), #parts)
+    end
+
     return parts
 end
 
@@ -171,7 +240,16 @@ function UCam.applyBodyColorToPart(partSelection, color, material, transparency)
     end
     
     local parts = getPartsForSelection(UCam.character, partSelection)
-    
+
+    local textured = 0
+    for _, part in ipairs(parts) do
+        if part:IsA("MeshPart") and tostring(part.TextureID) ~= "" then
+            textured += 1
+        end
+    end
+    log("pintando %d partes de %s (seleccion '%s'); %d con textura (el color se multiplica)",
+        #parts, UCam.character:GetFullName(), tostring(partSelection), textured)
+
     for _, part in ipairs(parts) do
         pcall(function()
             if color then
@@ -550,6 +628,187 @@ function UCam.loadBodyColorPreset(name)
 end
 
 -- ============================================================
+-- v14.10: MOÑO LOCAL (rigs R6/R15 y rigs EXE con huesos)
+-- El juego no trae un accesorio de moño, asi que se arma con 5 partes
+-- rosas (dos lazos, el nudo y dos colas). No se suelda: cada frame se
+-- coloca sobre la cabeza, que asi sigue la animacion tambien en modelos
+-- con huesos como Kolossos. Solo existe en tu cliente.
+-- ============================================================
+UCam.BodyBow = UCam.BodyBow or {
+    Enabled = false,
+    Color = Color3.fromRGB(255, 105, 180),
+    Scale = 1,
+    _parts = {},
+    _conn = nil,
+    _model = nil,
+    _sourceLogged = nil,
+}
+
+local BOW_Z = 0.08
+local BOW_SPECS = {
+    { Name = "LazoIzq", Size = Vector3.new(0.62, 0.42, 0.16), Offset = Vector3.new(-0.40, 0.10, 0), Roll =  22 },
+    { Name = "LazoDer", Size = Vector3.new(0.62, 0.42, 0.16), Offset = Vector3.new( 0.40, 0.10, 0), Roll = -22 },
+    { Name = "Nudo",    Size = Vector3.new(0.26, 0.26, 0.24), Offset = Vector3.new(0, 0.04, 0.04),  Roll = 0 },
+    { Name = "ColaIzq", Size = Vector3.new(0.14, 0.48, 0.10), Offset = Vector3.new(-0.14, -0.34, 0), Roll =  12 },
+    { Name = "ColaDer", Size = Vector3.new(0.14, 0.48, 0.10), Offset = Vector3.new( 0.14, -0.34, 0), Roll = -12 },
+}
+
+--- Altura maxima del rig sobre el punto del hueso (sin contar la raiz).
+-- En Kolossos el hueso Head queda a 7.6 y la cabeza visible llega a ~10.9:
+-- sin esto el moño salia en el cuello.
+local function rigTopAbove(character, basePos)
+    local best = nil
+    for _, part in ipairs(character:GetDescendants()) do
+        if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
+            local dx = part.Position.X - basePos.X
+            local dz = part.Position.Z - basePos.Z
+            local horiz = math.sqrt(dx * dx + dz * dz)
+            if horiz <= math.max(3, part.Size.Y) then
+                local top = part.Position.Y + part.Size.Y * 0.5
+                if not best or top > best then best = top end
+            end
+        end
+    end
+    return best
+end
+
+--- Punto de la cabeza: hueso Head animado, parte Head o la parte mas alta.
+-- Devuelve CFrame, altura, origen y escala automatica.
+local function bowAnchor(character)
+    local bone = headBone(character)
+    if bone then
+        local ok, cf = pcall(function() return bone.TransformedWorldCFrame end)
+        if not ok or typeof(cf) ~= "CFrame" then
+            ok, cf = pcall(function() return bone.WorldCFrame end)
+        end
+        if ok and typeof(cf) == "CFrame" then
+            local baseY = cf.Position.Y
+            local top = rigTopAbove(character, cf.Position)
+            local lift = math.clamp((top or (baseY + 1.8)) - baseY + 0.25, 0.5, 12)
+            return cf, lift, "hueso " .. bone:GetFullName(), math.clamp(lift / 2, 0.8, 2.5)
+        end
+    end
+
+    local part = headPart(character)
+    if part then
+        local lift = part.Size.Y * 0.5 + 0.3
+        return part.CFrame, lift, "parte " .. part.Name, math.clamp(part.Size.X / 2, 0.8, 2.5)
+    end
+    return nil
+end
+
+--- Cambia el tamano del moño sin recrearlo (se aplica en el siguiente frame).
+function UCam.setHairBowScale(value)
+    UCam.BodyBow.Scale = math.clamp(tonumber(value) or 1, 0.3, 3)
+end
+
+--- Pone o quita el moño rosa. @param target Player o clon (nil = tu personaje)
+function UCam.setHairBow(enabled, target)
+    local B = UCam.BodyBow
+    enabled = enabled == true
+    B.Enabled = enabled
+
+    if B._conn then
+        pcall(function() B._conn:Disconnect() end)
+        B._conn = nil
+    end
+    for _, entry in ipairs(B._parts) do
+        if entry.part then pcall(function() entry.part:Destroy() end) end
+    end
+    B._parts = {}
+    if B._model then
+        pcall(function() B._model:Destroy() end)
+        B._model = nil
+    end
+    B._sourceLogged = nil
+
+    if not enabled then
+        log("moño quitado")
+        return true, "Moño quitado."
+    end
+
+    local chosen = target or UCam.BodyColor.TargetPlayer
+    local character = chosen and targetCharacter(chosen) or nil
+    if not (character and character.Parent) then
+        UCam.refreshCharacterRefs()
+        character = UCam.character
+    end
+    if not (character and character.Parent) then
+        B.Enabled = false
+        log("moño: no hay personaje para ponerselo")
+        return false, "Sin personaje para poner el moño."
+    end
+
+    local model = Instance.new("Model")
+    model.Name = "UCamHairBow"
+    model.Parent = workspace
+    B._model = model
+
+    for _, spec in ipairs(BOW_SPECS) do
+        local part = Instance.new("Part")
+        part.Name = "UCamBow_" .. spec.Name
+        part.Size = spec.Size * B.Scale
+        part.Color = B.Color
+        part.Material = Enum.Material.SmoothPlastic
+        part.Anchored = true
+        part.CanCollide = false
+        part.CanQuery = false
+        part.CanTouch = false
+        part.CastShadow = true
+        part.TopSurface = Enum.SurfaceType.Smooth
+        part.BottomSurface = Enum.SurfaceType.Smooth
+        part.CFrame = CFrame.new(0, 500, 0)
+        part.Parent = model
+        B._parts[#B._parts + 1] = {
+            part = part,
+            spec = spec,
+        }
+    end
+
+    local function currentCharacter()
+        local pick = target or UCam.BodyColor.TargetPlayer
+        local ch = pick and targetCharacter(pick) or nil
+        if ch and ch.Parent then return ch end
+        UCam.refreshCharacterRefs()
+        return UCam.character
+    end
+
+    local function update()
+        if not B.Enabled then return end
+        local ch = currentCharacter()
+        local cf, lift, source, auto = nil, 0, nil, 1
+        if ch and ch.Parent then
+            cf, lift, source, auto = bowAnchor(ch)
+        end
+        if not cf then
+            for _, entry in ipairs(B._parts) do entry.part.Transparency = 1 end
+            return
+        end
+        if B._sourceLogged ~= source then
+            B._sourceLogged = source
+            log("moño anclado a %s (altura %.2f, escala auto %.2f)", source, lift, auto)
+        end
+        local size = B.Scale * auto
+        local rootCF = cf * CFrame.new(0, lift, BOW_Z)
+        for _, entry in ipairs(B._parts) do
+            local spec = entry.spec
+            entry.part.Size = spec.Size * size
+            entry.part.CFrame = rootCF
+                * CFrame.new(spec.Offset * auto)
+                * CFrame.Angles(0, 0, math.rad(spec.Roll))
+            entry.part.Transparency = 0
+        end
+    end
+
+    B._conn = UCam.RunService.RenderStepped:Connect(update)
+    if UCam.trackConnection then UCam.trackConnection(B._conn, "BodyBow:update") end
+    update()
+
+    log("moño puesto en %s (%d partes)", character:GetFullName(), #B._parts)
+    return true, "Moño rosa puesto."
+end
+
+-- ============================================================
 -- UPDATE / INIT / STOP
 -- ============================================================
 function UCam.updateBodyColor(dt)
@@ -569,6 +828,7 @@ function UCam.stopBodyColor()
         UCam.BodyColor._connHeartbeat = nil
     end
     
+    if UCam.setHairBow then UCam.setHairBow(false) end
     UCam.restoreBodyColor()
     UCam.restoreAllPlayerBodyColors()
     UCam.BodyColor.RainbowEnabled = false

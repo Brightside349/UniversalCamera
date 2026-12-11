@@ -524,6 +524,16 @@ function InstanceMethods:WaitForChild(name)
     return self:FindFirstChild(name)
 end
 
+function InstanceMethods:GetFullName()
+    local names = { self.Name }
+    local node = self._parent
+    while node do
+        table.insert(names, 1, node.Name)
+        node = node._parent
+    end
+    return table.concat(names, ".")
+end
+
 function InstanceMethods:IsDescendantOf(ancestor)
     local node = self._parent
     while node do
@@ -1611,8 +1621,9 @@ local PACK_GOLDEN = {
     Sonic    = { pack = "emotes/sonic.lua",    poses = 52, frames = 314 },
     Knuckles = { pack = "emotes/knuckles.lua", poses = 28, frames = 314 },
     Cream    = { pack = "emotes/cream.lua",    poses = 23, frames = 163 },
+    MetalSonic = { pack = "emotes/metalsonic.lua", poses = 15, frames = 19 },
 }
-local PACK_COUNT = 4
+local PACK_COUNT = 5
 
 local function withPackBase(body)
     local oldBase, oldFallback = UCam.BASE, UCam.FALLBACK_BASE

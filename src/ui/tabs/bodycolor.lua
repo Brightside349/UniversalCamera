@@ -131,6 +131,41 @@ function UCam.build_bodycolor(Window)
         end,
     })
 
+    -- ============================================================
+    -- v14.10: MOÑO LOCAL
+    -- Sirve tambien en rigs EXE (Kolossos, Tails Doll, Fleetway) que no
+    -- tienen una parte "Head": se ancla al hueso Head del modelo.
+    -- ============================================================
+    Tab:CreateSection("Moño (accesorio local)")
+    Tab:CreateParagraph({
+        Title = "Moño rosa",
+        Content = "Pone un moño rosa de 5 piezas sobre la cabeza. Funciona en cualquier rig, incluido Kolossos y los demás EXE: si el modelo no tiene una parte Head, usa su hueso Head para seguir la animación. Solo lo ves tú y se quita al desactivar el interruptor.",
+    })
+    Tab:CreateToggle({
+        Name = "🎀 Poner moño rosa",
+        CurrentValue = UCam.BodyBow.Enabled,
+        Flag = "BodyHairBow",
+        Callback = function(value)
+            local ok, msg = UCam.setHairBow(value)
+            UCam.notify("Cuerpo", msg, 4, { important = not ok })
+        end,
+    })
+    Tab:CreateSlider({
+        Name = "Tamaño del moño", Range = { 0.4, 2 }, Increment = 0.05,
+        CurrentValue = UCam.BodyBow.Scale,
+        Flag = "BodyHairBowScale",
+        Callback = function(value)
+            UCam.setHairBowScale(value)
+        end,
+    })
+    Tab:CreateButton({
+        Name = "🎀 Quitar moño",
+        Callback = function()
+            UCam.setHairBow(false)
+            UCam.notify("Cuerpo", "Moño quitado.", 3)
+        end,
+    })
+
     Tab:CreateSection("Arcoíris animado")
     Tab:CreateToggle({
         Name = "Activar arcoíris",
