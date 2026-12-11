@@ -148,6 +148,79 @@ local function syncAnimates(state)
     end
 end
 
+--- Todos los Animator del rig (puede haber mas de uno en las partes
+-- anidadas).
+local function rigAnimators(character)
+    local list, seen = {}, {}
+    local function add(animator)
+        if animator and not seen[animator] then
+            seen[animator] = true
+            list[#list + 1] = animator
+        end
+    end
+    add(character:FindFirstChildOfClass("Animator"))
+    local humanoid = character:FindFirstChildOfClass("Humanoid")
+    if humanoid then
+        add(humanoid:FindFirstChildOfClass("Animator"))
+    end
+    for _, descendant in ipairs(character:GetDescendants()) do
+        if descendant:IsA("Animator") then
+            add(descendant)
+        end
+    end
+    return list
+end
+
+--- v14.11: frena los tracks que el juego ya tenia sonando. Desactivar el
+-- script "Animate" no basta: el Animator sigue evaluando el track de idle
+-- que se cargo antes, y ese track gana sobre nuestro Transform (el cuerpo
+-- se queda en la pose de reposo con Sonic y otros rigs).
+local function suspendTracks(state)
+    local found = 0
+    for _, animator in ipairs(rigAnimators(state.character)) do
+        local ok, tracks = pcall(function() return animator:GetPlayingAnimationTracks() end)
+        if ok and tracks then
+            for _, track in ipairs(tracks) do
+                if not state.tracks[track] then
+                    state.tracks[track] = {
+                        time = track.TimePosition,
+                        speed = track.Speed,
+                        weight = track.WeightCurrent,
+                        looped = track.Looped,
+                        priority = track.Priority,
+                    }
+                    found += 1
+                end
+            end
+        end
+    end
+    if found > 0 then
+        for track in pairs(state.tracks) do
+            pcall(function() track:Stop(0) end)
+        end
+        state.tracksStopped += found
+    end
+end
+
+--- Devuelve los tracks del juego a como estaban al terminar el baile.
+local function resumeTracks(state)
+    for track, data in pairs(state.tracks) do
+        pcall(function()
+            track.Looped = data.looped
+            track.Priority = data.priority
+            track.TimePosition = math.min(data.time or 0, math.max(0, (track.Length or 0) - 0.01))
+            track:Play(0)
+            if data.weight then
+                track:AdjustWeight(data.weight, 0)
+            end
+            if data.speed then
+                track:AdjustSpeed(data.speed)
+            end
+        end)
+    end
+    table.clear(state.tracks)
+end
+
 --- Escribe la pose actual en las juntas enlazadas.
 -- v14.10: se puede llamar sin avanzar el tiempo. Es lo que usa el repaso
 -- tardio para jugadores ajenos, cuya animacion la replica el servidor y
@@ -203,6 +276,7 @@ function Driver.stop()
             script.Disabled = wasDisabled
         end
     end
+    resumeTracks(state)
     return true
 end
 
@@ -224,11 +298,13 @@ function Driver.start(character, clip, options)
         speed = speed < 0.1 and 0.1 or (speed > 4 and 4 or speed),
         loop = options.Loop ~= false,
         fade = options.Fade or 0.15,
-        -- v14.10: repaso en RenderStepped. Necesario cuando el rig no es
-        -- tuyo: el servidor replica su animacion y puede sobrescribir el
-        -- Transform justo antes de dibujar.
-        late = options.Late == true,
+        -- v14.11: repaso en RenderStepped siempre. El Animator del juego
+        -- puede escribir el Transform despues del paso de simulacion, asi
+        -- que se reescribe justo antes de dibujar.
+        late = options.Late ~= false,
         animate = {},
+        tracks = {},
+        tracksStopped = 0,
         rescan = 0,
         matched = 0,
         missing = {},
@@ -242,6 +318,7 @@ function Driver.start(character, clip, options)
 
     Driver.stop()
     syncAnimates(state)
+    suspendTracks(state)
 
     -- El tiempo se acumula con el dt del frame (igual que el Replay) en vez
     -- de un reloj absoluto: asi un pico de lag no salta cuadros del baile.
@@ -288,6 +365,7 @@ function Driver.start(character, clip, options)
                 end
             else
                 syncAnimates(state)
+                suspendTracks(state)
             end
         end
 
@@ -358,6 +436,7 @@ function Driver.status()
         animateDisabled = next(state.animate) ~= nil,
         animateCount = #animateScripts(state.character),
         late = state.late == true,
+        tracks = state.tracksStopped,
         elapsed = state.time,
     }
 end

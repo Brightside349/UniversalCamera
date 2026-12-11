@@ -642,6 +642,8 @@ UCam.BodyBow = UCam.BodyBow or {
     _conn = nil,
     _model = nil,
     _sourceLogged = nil,
+    TargetName = nil, -- nil = tu personaje; si no, el Name del jugador
+    _target = nil,
 }
 
 local BOW_Z = 0.08
@@ -727,13 +729,25 @@ function UCam.setHairBow(enabled, target)
         return true, "Moño quitado."
     end
 
-    local chosen = target or UCam.BodyColor.TargetPlayer
+    -- v14.11: el moño tambien se pone a otros jugadores. Con target nil se
+    -- usa B.TargetName (dropdown de la pestaña); sin nombre, tu personaje.
+    local chosen = target
+    if chosen == nil and B.TargetName then
+        chosen = UCam.Players:FindFirstChild(B.TargetName)
+        if not chosen then
+            log("moño: el jugador '%s' ya no esta en la partida", tostring(B.TargetName))
+            B.TargetName = nil
+        end
+    end
+    if chosen == UCam.player then chosen = nil end
+    B._target = chosen
+
     local character = chosen and targetCharacter(chosen) or nil
-    if not (character and character.Parent) then
+    if not chosen then
         UCam.refreshCharacterRefs()
         character = UCam.character
     end
-    if not (character and character.Parent) then
+    if not chosen and not (character and character.Parent) then
         B.Enabled = false
         log("moño: no hay personaje para ponerselo")
         return false, "Sin personaje para poner el moño."
@@ -766,9 +780,16 @@ function UCam.setHairBow(enabled, target)
     end
 
     local function currentCharacter()
-        local pick = target or UCam.BodyColor.TargetPlayer
-        local ch = pick and targetCharacter(pick) or nil
-        if ch and ch.Parent then return ch end
+        -- Si hay objetivo, el moño no cae nunca en tu cuerpo: se oculta
+        -- hasta que el otro jugador tenga personaje.
+        if B._target then
+            if type(B._target) ~= "table" and B._target.Parent == nil then
+                B._target = nil
+                B.TargetName = nil
+                return nil
+            end
+            return targetCharacter(B._target)
+        end
         UCam.refreshCharacterRefs()
         return UCam.character
     end
@@ -804,6 +825,10 @@ function UCam.setHairBow(enabled, target)
     if UCam.trackConnection then UCam.trackConnection(B._conn, "BodyBow:update") end
     update()
 
+    if chosen then
+        log("moño puesto sobre el jugador %s (%d partes)", chosen.Name, #B._parts)
+        return true, "Moño rosa puesto sobre " .. chosen.Name .. "."
+    end
     log("moño puesto en %s (%d partes)", character:GetFullName(), #B._parts)
     return true, "Moño rosa puesto."
 end

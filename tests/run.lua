@@ -2150,8 +2150,10 @@ test("el driver corre en PreSimulation, soporta huecos en targets y detecta mode
                 child.Transform = CFrame.new(9, 9, 9)
             end
         end
+        -- v14.11: el repaso tardio va siempre, asi que RenderStepped tambien
+        -- reescribe la pose (el Animator del juego puede pisarla antes de dibujar).
         RunService.RenderStepped:Fire(0.2)
-        near(sampleMotor.Transform.x, 9, 1e-4, "RenderStepped ya no pisa ni se ve pisado por Animator")
+        truthy(math.abs(sampleMotor.Transform.x - 9) > 1, "RenderStepped repasa la pose")
 
         RunService.PreSimulation:Fire(0.2)
         truthy(movedMotors(rig) > 0, "PreSimulation mueve el resto de juntas tras el hueco nil")
@@ -2165,6 +2167,29 @@ test("el driver corre en PreSimulation, soporta huecos en targets y detecta mode
 
         rig:Destroy()
         codec.release()
+    end)
+end)
+
+test("el baile detiene los tracks de idle que el juego ya tenia", function()
+    withPackBase(function()
+        local codec = UCam.EmoteCodec
+        codec.release()
+        local clip = codec.clipFor("Amy", "emotes/amy.lua")
+        local rig, _, animator = danceRig("UCamTrackRig", "Amy", clip.names)
+        withDanceCharacter(rig, function()
+            local anim = newInstance("Animation")
+            anim.AnimationId = "rbxassetid://100087556277798"
+            local idle = animator:LoadAnimation(anim)
+            idle:Play()
+            eq(#animator:GetPlayingAnimationTracks(), 1, "el idle suena antes")
+
+            local ok = UCam.playEmote()
+            truthy(ok, "baila")
+            eq(#animator:GetPlayingAnimationTracks(), 0, "el idle se detiene al bailar")
+
+            UCam.stopEmote()
+            eq(#animator:GetPlayingAnimationTracks(), 1, "el idle vuelve al parar")
+        end)
     end)
 end)
 

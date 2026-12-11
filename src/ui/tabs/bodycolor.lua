@@ -139,7 +139,38 @@ function UCam.build_bodycolor(Window)
     Tab:CreateSection("Moño (accesorio local)")
     Tab:CreateParagraph({
         Title = "Moño rosa",
-        Content = "Pone un moño rosa de 5 piezas sobre la cabeza. Funciona en cualquier rig, incluido Kolossos y los demás EXE: si el modelo no tiene una parte Head, usa su hueso Head para seguir la animación. Solo lo ves tú y se quita al desactivar el interruptor.",
+        Content = "Pone un moño rosa de 5 piezas sobre la cabeza. Elige a quién en «Jugador del moño»: tu personaje u otro jugador. Funciona en cualquier rig, incluido Kolossos y los demás EXE: si el modelo no tiene una parte Head, usa su hueso Head para seguir la animación. Solo lo ves tú y se quita al desactivar el interruptor.",
+    })
+    -- v14.11: el moño se puede poner a otro jugador (solo lo ves tu).
+    local function bowPlayerNames()
+        local names = { "Yo mismo" }
+        for _, p in ipairs(UCam.Players:GetPlayers()) do
+            if p ~= UCam.player then table.insert(names, p.Name) end
+        end
+        return names
+    end
+    local bowTargetDropdown
+    bowTargetDropdown = Tab:CreateDropdown({
+        Name = "Jugador del moño",
+        Options = bowPlayerNames(),
+        CurrentOption = { UCam.BodyBow.TargetName or "Yo mismo" },
+        MultipleOptions = false,
+        Flag = "BodyHairBowTarget",
+        Callback = function(opt)
+            local name = UCam.resolveDropdownValue(opt)
+            UCam.BodyBow.TargetName = (name and name ~= "Yo mismo") and name or nil
+            if UCam.BodyBow.Enabled then
+                local ok, msg = UCam.setHairBow(true)
+                UCam.notify("Cuerpo", msg, 4, { important = not ok })
+            end
+        end,
+    })
+    UCam.refreshBowTargets = function()
+        pcall(function() bowTargetDropdown:Refresh(bowPlayerNames()) end)
+    end
+    Tab:CreateButton({
+        Name = "🔄 Actualizar jugadores del moño",
+        Callback = function() UCam.refreshBowTargets() end,
     })
     Tab:CreateToggle({
         Name = "🎀 Poner moño rosa",
@@ -236,6 +267,9 @@ function UCam.build_bodycolor(Window)
     -- v12.7: la pestaña Clones llama a este hook al crear o borrar clones.
     UCam.refreshBodyTargets = function()
         pcall(function() targetDropdown:Refresh(getPlayerNames()) end)
+        pcall(function()
+            if UCam.refreshBowTargets then UCam.refreshBowTargets() end
+        end)
     end
     Tab:CreateButton({
         Name = "🔄 Actualizar lista de jugadores y clones",

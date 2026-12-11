@@ -274,10 +274,9 @@ local function playLocal(character, key, packPath, player)
         Speed = E.Speed or 1,
         Loop = E.Loop == true,
         Fade = 0.15,
-        -- v14.10: en otro jugador el servidor replica la animacion y puede
-        -- pisar el Transform antes de dibujar; el driver lo reescribe tambien
-        -- en RenderStepped. En tu personaje no hace falta.
-        Late = isOther,
+        -- v14.11: el repaso tardio ya va siempre (el Animator del juego
+        -- puede escribir el Transform despues del paso de simulacion).
+        Late = true,
         onEnd = function()
             E._character, E._mode, E._key, E._restore = nil, nil, nil, nil
             E._pendingTarget = nil
@@ -300,8 +299,9 @@ local function playLocal(character, key, packPath, player)
     if detail and detail.missing and #detail.missing > 0 then
         missing = table.concat(detail.missing, ", ")
     end
-    log("bailando %s sobre %s: %d/%d juntas, faltan: %s, escritura tardia=%s",
-        key, character:GetFullName(), detail.matched, detail.total, missing, tostring(isOther))
+    log("bailando %s sobre %s: %d/%d juntas, faltan: %s, escritura tardia=%s, tracks del juego detenidos=%d",
+        key, character:GetFullName(), detail.matched, detail.total, missing,
+        tostring(UCam.EmoteDriver.status().late), UCam.EmoteDriver.status().tracks or 0)
     return true, ("%s: bailando en tu cliente (%s)"):format(key, tostring(message))
 end
 
