@@ -37,6 +37,11 @@ local LAYOUT_GRID = "Cuadricula"
 local LAYOUT_ROW  = "Fila"
 local LAYOUT_RING = "Circulo"
 
+-- v14.15: el clon guarda sus ultimas poses para poder seguir el emote cuando
+-- el jugador cambia de modelo y el original desaparece. 120 poses a 30 Hz
+-- son 4 segundos de emote.
+local POSE_SAMPLES = 120
+
 -- ============================================================
 -- HELPERS INTERNOS
 -- ============================================================
@@ -292,16 +297,83 @@ local function buildDesignPairs(model, char)
     return pairs_
 end
 
+--- v14.15: guarda la pose del clon relativa a la base que usa el espejo.
+-- Solo se llama cuando alguna parte cambio, asi no se repite la misma pose.
+local function recordPose(clone, base)
+    local buffer = clone.poseBuffer
+    if not buffer then
+        buffer = {}
+        for i = 1, POSE_SAMPLES do buffer[i] = {} end
+        clone.poseBuffer = buffer
+        clone.poseHead = 0
+    end
+    local head = (clone.poseHead % POSE_SAMPLES) + 1
+    local sample = buffer[head]
+    table.clear(sample)
+    local pairs_ = clone.pairs
+    for i = 1, #pairs_ do
+        local pair = pairs_[i]
+        local orig = pair.orig
+        if orig.Parent then
+            sample[i] = pair.rel and (orig.CFrame * pair.rel) or orig.CFrame
+        end
+    end
+    clone.poseHead = head
+    clone.poseCount = math.min((clone.poseCount or 0) + 1, POSE_SAMPLES)
+    clone.poseBase = base
+end
+
+--- Copia las poses guardadas a una lista ordenada (de la mas vieja a la
+-- mas nueva) para repetirla en bucle.
+local function captureEmoteSequence(clone)
+    local buffer = clone.poseBuffer
+    local count = math.min(clone.poseCount or 0, POSE_SAMPLES)
+    if not buffer or count == 0 or not clone.poseBase then return 0 end
+    local sequence = {}
+    local head = clone.poseHead or 0
+    for i = 1, count do
+        local index = ((head - count + i - 1) % POSE_SAMPLES) + 1
+        sequence[i] = buffer[index]
+    end
+    clone.emoteSequence = sequence
+    clone.emoteIndex = count - 1
+    clone.emoteBase = clone.poseBase
+    return count
+end
+
+--- Repite el emote guardado en un clon congelado.
+local function playFrozenEmote(clone)
+    local sequence = clone.emoteSequence
+    local base = clone.emoteBase
+    if not sequence or #sequence == 0 or not base then return end
+    local index = ((clone.emoteIndex or 0) % #sequence) + 1
+    clone.emoteIndex = index
+    local sample = sequence[index]
+    local pairs_ = clone.pairs
+    for i = 1, #pairs_ do
+        local rel = sample[i]
+        if rel then
+            pairs_[i].clone.CFrame = base * rel
+        end
+    end
+end
+
 --- v14.14: deja el clon congelado con el modelo y la pose que tenia.
 -- Se usa cuando el jugador cambia a otro modelo (Sonic -> Tails) y el
 -- usuario quiere guardar la toma vieja: el clon se queda como estaba en
 -- vez de rehacerse con el modelo nuevo y desarmarse.
+-- v14.15: ademas repite las poses guardadas, asi sigue con el emote.
 local function freezeClone(clone, why)
     if not clone then return end
     clone.frozen = true
-    clone.pairs = {}
-    log("clon %02d congelado con el modelo anterior (%s)",
-        clone.index or 0, tostring(why or "cambio de modelo"))
+    local poses = captureEmoteSequence(clone)
+    if poses > 0 then
+        log("clon %02d congelado con el modelo anterior (%s); sigue el emote guardado (%d poses)",
+            clone.index or 0, tostring(why or "cambio de modelo"), poses)
+    else
+        log("clon %02d congelado con el modelo anterior (%s); sin poses guardadas, queda quieto",
+            clone.index or 0, tostring(why or "cambio de modelo"))
+    end
 end
 
 --- Reengancha un clon al personaje actual de su jugador SIN tocar su modelo.
@@ -597,6 +669,13 @@ local function rebuildOne(clone, char, root)
     clone.sourceRoot = root
     clone.footOffset = computeFootOffset(char, root)
     clone.frozen = false
+    clone.poseBuffer = nil
+    clone.poseCount = 0
+    clone.poseHead = 0
+    clone.poseBase = nil
+    clone.emoteSequence = nil
+    clone.emoteIndex = nil
+    clone.emoteBase = nil
     clone.baseRoot = (C.Mode == MODE_FOLLOW) and root.CFrame or nil
     -- v12.7: el modelo cambió, así que el espejo debe reescribir todo.
     clone._lastBase = nil
@@ -711,7 +790,10 @@ local function updateClones(dt)
     local farSkip = math.max(1, math.floor(tonumber(C.FarSkip) or 2))
 
     for _, clone in ipairs(C.Items) do
-        if clone.frozen then continue end
+        if clone.frozen then
+            playFrozenEmote(clone)
+            continue
+        end
         local model = clone.model
         local player = clone.source
         local char = clone.sourceChar
@@ -830,6 +912,7 @@ local function updateClones(dt)
                     end
                 end
                 clone._lastBase = base
+                if writes > 0 then recordPose(clone, base) end
                 C._lastWrites = (C._lastWrites or 0) + writes
             end
         end

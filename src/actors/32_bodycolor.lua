@@ -865,17 +865,6 @@ local function headRadius(character)
     return math.clamp(best * 1.15, 0.6, 3)
 end
 
---- Orientacion del cuerpo: el moño gira como el personaje al caminar.
--- Los huesos exportados traen ejes propios (Blender), asi que no se usan
--- para girar el moño.
-local function bodyRotation(character)
-    local root = character:FindFirstChild("HumanoidRootPart") or character.PrimaryPart
-    if root and root:IsA("BasePart") then
-        return root.CFrame.Rotation
-    end
-    return nil
-end
-
 -- v14.12: altura y ancho reales de la cabeza, sacados de las partes que
 -- cuelgan del hueso Head. Se recalculan una vez por segundo, no por frame.
 local headMetrics = setmetatable({}, { __mode = "k" })
@@ -890,77 +879,67 @@ local function percentile(values, p)
     return values[index]
 end
 
-local function headBox(character, headPos)
+-- v14.15: altura, ancho y adelanto de la cabeza medidos EN EL ESPACIO DEL
+-- HUESO Head (Y = arriba del hueso, -Z = delante). Asi el moño sigue la
+-- inclinacion de la cabeza en los emotes. Antes se medía en el mundo y se
+-- colocaba con la rotacion del cuerpo: al agacharse, el ancla se quedaba
+-- dentro del craneo.
+local function headShape(character, headCF)
     local entry = headMetrics[character]
     local now = os.clock()
     if entry and (now - entry.time) < 1 then
-        return entry.top, entry.half
+        return entry.top, entry.half, entry.forward
     end
 
-    local top, half = nil, nil
+    local top, half, forward = nil, nil, nil
     local parts = rigGroups(character)["Cabeza"]
     if parts and #parts > 1 then
-        local halves = {}
-        local biggest, biggestVolume = nil, nil
+        local tops, halves, zs = {}, {}, {}
         for _, part in ipairs(parts) do
-            local reach = (Vector3.new(part.Position.X, 0, part.Position.Z)
-                - Vector3.new(headPos.X, 0, headPos.Z)).Magnitude
-            halves[#halves + 1] = reach + part.Size.X * 0.5
-            local size = part.Size
-            local volume = size.X * size.Y * size.Z
-            if not biggestVolume or volume > biggestVolume then
-                biggest, biggestVolume = part, volume
-            end
+            local p = headCF:PointToObjectSpace(part.Position)
+            tops[#tops + 1] = p.Y + part.Size.Y * 0.5
+            halves[#halves + 1] = math.abs(p.X) + part.Size.X * 0.5
+            zs[#zs + 1] = p.Z
         end
         half = math.max(percentile(halves, 0.75) or 1, 0.6)
-
-        -- v14.14: el tope del craneo es la MEDIANA de los topes de la
-        -- cabeza, no el maximo. En Kolossos la melena de atras (Sphere.007)
-        -- y las puas llegan muy por encima del craneo: con el maximo el moño
-        -- flotaba sobre las puntas.
-        local tops = {}
-        for _, part in ipairs(parts) do
-            tops[#tops + 1] = part.Position.Y + part.Size.Y * 0.5
-        end
-        local medianTop = percentile(tops, 0.5)
-        if medianTop then
-            top = medianTop - headPos.Y
-        elseif biggest then
-            top = biggest.Position.Y + biggest.Size.Y * 0.5 - headPos.Y
-        end
+        -- 85 % de los topes: el craneo y las puas de arriba, sin la melena
+        -- alta de atras, que antes ponia el moño flotando.
+        top = percentile(tops, 0.85)
+        local middle = percentile(zs, 0.5)
+        if middle then forward = middle - 0.2 * half end
     end
 
-    headMetrics[character] = { time = now, top = top, half = half }
-    return top, half
+    -- Hueso con otros ejes (exports raros): no se usa el espacio local.
+    if top and (top < 0.2 or top > 12) then top, forward = nil, nil end
+
+    headMetrics[character] = { time = now, top = top, half = half, forward = forward }
+    return top, half, forward
 end
 
 --- Punto de la cabeza: hueso Head animado o parte Head.
 -- Devuelve CFrame (arriba de la cabeza), radio/escala M y origen.
 local function bowAnchor(character)
     local bone = headBone(character)
-    local rot = bodyRotation(character)
     if bone then
         local ok, cf = pcall(function() return bone.WorldCFrame end)
         if ok and typeof(cf) == "CFrame" then
-            local top, half = headBox(character, cf.Position)
+            local top, half, forward = headShape(character, cf)
             local m = math.clamp(half or headRadius(character) or 1, 0.6, 2)
-            -- v14.14: el ancla queda justo en el tope del craneo. El modelo
-            -- del moño se hunde un poco en la cabeza al colocarlo (ver
-            -- updateAssetBow), asi no parece que vuela.
-            local lift = top or (m * 1.4)
-            local forward = 0.05 * m
-            local turn = rot or cf.Rotation
-            return CFrame.new(cf.Position + turn.UpVector * lift + turn.LookVector * forward) * turn,
-                m, "hueso " .. bone.Name
+            -- v14.15: el ancla sale del propio hueso Head, asi que sigue su
+            -- inclinacion. Queda en el tope de la cabeza y un poco delante
+            -- (encima de los ojos), no dentro del craneo.
+            local lift = top or (m * 1.2)
+            local z = forward or 0
+            return cf * CFrame.new(0, lift, z), m,
+                ("hueso %s (arriba %.2f, delante %.2f)"):format(bone.Name, lift, z)
         end
     end
 
     local part = headPart(character)
     if part then
         local m = math.clamp(part.Size.X * 0.5, 0.6, 3)
-        local turn = rot or part.CFrame.Rotation
-        return CFrame.new(part.Position + turn.UpVector * (part.Size.Y * 0.5 + m * 0.1)) * turn,
-            m, "parte " .. part.Name
+        local lift = part.Size.Y * 0.5 + m * 0.05
+        return part.CFrame * CFrame.new(0, lift, 0), m, "parte " .. part.Name
     end
     return nil
 end
@@ -1080,7 +1059,7 @@ local function updateAssetBow(asset, cf, m, userScale)
 
     -- Ancho del moño: algo mas que el ancho de la cabeza (m es el medio
     -- ancho). El slider "Tamaño del moño" multiplica este valor.
-    local targetWidth = (1.1 * m) * (userScale or 1)
+    local targetWidth = (1.2 * m) * (userScale or 1)
     local factor = math.clamp(targetWidth / base.X, 0.01, 60)
     if not asset.factor or math.abs(factor - asset.factor) > asset.factor * 0.01 then
         asset.factor = factor
@@ -1095,8 +1074,10 @@ local function updateAssetBow(asset, cf, m, userScale)
         end
     end
 
+    -- v14.15: solo se hunde un poco (12 %) para que quede pegado a las
+    -- puas de arriba. Antes se hundia 28 % y quedaba casi todo en la cabeza.
     local height = base.Y * factor
-    local center = cf.Position - cf.UpVector * (height * 0.28)
+    local center = cf.Position - cf.UpVector * (height * 0.12)
     local target = CFrame.new(center) * cf.Rotation
     pcall(function()
         if model:IsA("BasePart") then
