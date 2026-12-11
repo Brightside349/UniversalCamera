@@ -112,6 +112,142 @@ local function headBone(character)
     return nil
 end
 
+-- v14.12: los rigs EXE no usan nombres R6/R15 (Sphere.001, Cube.014...),
+-- pero casi todos traen huesos. Con ellos se agrupan las partes del cuerpo:
+-- Cabeza, Torso, brazos y piernas. Asi se puede pintar una parte suelta.
+
+--- Grupo del cuerpo segun el nombre del hueso.
+local function boneGroup(boneName)
+    local n = string.lower(tostring(boneName))
+    local side = nil
+    if n:find("left") then
+        side = "Izq."
+    elseif n:find("right") then
+        side = "Der."
+    elseif n:match("^l(arm|hand|leg|foot|shoulder|thigh|knee|shoe|ear|eye|wing)") then
+        side = "Izq."
+    elseif n:match("^r(arm|hand|leg|foot|shoulder|thigh|knee|shoe|ear|eye|wing)") then
+        side = "Der."
+    elseif n:match("[%._%-]l%d*$") then
+        side = "Izq."
+    elseif n:match("[%._%-]r%d*$") then
+        side = "Der."
+    end
+
+    if n:find("head") or n:find("eye") or n:find("brow") or n:find("quil")
+        or n:find("ear") or n:find("muzzle") or n:find("nose") or n:find("hair")
+        or n:find("face") or n:find("jaw") or n:find("tooth") or n:find("mouth") then
+        return "Cabeza"
+    end
+    if n:find("arm") or n:find("hand") or n:find("shoulder") or n:find("finger")
+        or n:find("index") or n:find("middle") or n:find("pinky") or n:find("thumb")
+        or n:find("sleeve") or n:find("elbow") or n:find("wrist") then
+        if side == "Der." then return "Brazo Der." end
+        if side == "Izq." then return "Brazo Izq." end
+        return nil
+    end
+    if n:find("leg") or n:find("foot") or n:find("knee") or n:find("shoe")
+        or n:find("toe") or n:find("thigh") or n:find("hip") then
+        if side == "Der." then return "Pierna Der." end
+        if side == "Izq." then return "Pierna Izq." end
+        return nil
+    end
+    if n:find("torso") or n:find("body") or n:find("spine") or n:find("waist")
+        or n:find("chest") or n:find("tail") or n:find("root") or n:find("pelvis") then
+        return "Torso"
+    end
+    return nil
+end
+
+--- Posicion world de un hueso, si el rig la expone.
+local function bonePosition(bone)
+    local ok, cf = pcall(function() return bone.WorldCFrame end)
+    if not ok or typeof(cf) ~= "CFrame" then
+        ok, cf = pcall(function() return bone.TransformedWorldCFrame end)
+    end
+    if ok and typeof(cf) == "CFrame" then return cf.Position end
+    return nil
+end
+
+--- Lista de huesos con posicion (para asignar cada parte a un grupo).
+local function rigBones(character)
+    local bones = {}
+    for _, desc in ipairs(character:GetDescendants()) do
+        if desc:IsA("Bone") then
+            local pos = bonePosition(desc)
+            if pos then
+                bones[#bones + 1] = { bone = desc, name = desc.Name, pos = pos }
+            end
+        end
+    end
+    return bones
+end
+
+--- Mapa grupo -> partes, usando el hueso de cada parte o el hueso mas
+-- cercano. Es lo que permite pintar "Cabeza" o "Brazo Izq." en un EXE.
+local function rigGroups(character)
+    local groups = {}
+    local bones = rigBones(character)
+
+    local centerX = nil
+    for _, entry in ipairs(bones) do
+        local n = string.lower(entry.name)
+        if n:find("torso") or n:find("body") or n:find("root") or n:find("spine") then
+            centerX = entry.pos.X
+            break
+        end
+    end
+
+    for _, part in ipairs(allBodyParts(character)) do
+        local group = nil
+        -- 1) hueso dentro de la parte (rigs con huesos por pieza)
+        for _, desc in ipairs(part:GetDescendants()) do
+            if desc:IsA("Bone") then
+                local guess = boneGroup(desc.Name)
+                if guess then
+                    group = guess
+                    break
+                end
+            end
+        end
+        -- 2) hueso mas cercano (rigs con todos los huesos aparte)
+        if not group and #bones > 0 then
+            local best, bestDist = nil, nil
+            for _, entry in ipairs(bones) do
+                local d = (entry.pos - part.Position).Magnitude
+                if not bestDist or d < bestDist then
+                    best, bestDist = entry, d
+                end
+            end
+            if best then
+                group = boneGroup(best.name)
+                if not group then
+                    group = "Torso"
+                else
+                    -- hueso con lado (p. ej. "Arm") pero sin .L/.R: usar la X
+                    local n = string.lower(best.name)
+                    if n:find("arm") or n:find("hand") or n:find("leg") or n:find("foot") then
+                        local fromCenter = part.Position.X - (centerX or best.pos.X)
+                        if math.abs(fromCenter) > 0.01 then
+                            local tail = (group:find("Brazo") and "Brazo " or "Pierna ")
+                            group = tail .. (fromCenter < 0 and "Izq." or "Der.")
+                        end
+                    end
+                end
+            end
+        end
+        if group then
+            local list = groups[group]
+            if not list then
+                list = {}
+                groups[group] = list
+            end
+            list[#list + 1] = part
+        end
+    end
+    return groups
+end
+
 --- Cabeza del rig: por nombre R6/R15, por hueso Head o por la parte mas alta.
 local function headPart(character)
     local byName = character:FindFirstChild("Head", true)
@@ -198,8 +334,22 @@ local function getPartsForSelection(character, selection)
     elseif selection == "Cabeza" then
         -- v14.10: los rigs EXE (Kolossos, Tails Doll, Fleetway...) no tienen
         -- una parte llamada Head; se busca por hueso o por la parte mas alta.
-        local head = headPart(character)
-        if head then table.insert(parts, head) end
+        -- v14.12: si el rig trae huesos, se pinta toda la cabeza (ojos,
+        -- orejas, pelo), no solo una parte.
+        local byName = character:FindFirstChild("Head")
+        if byName and byName:IsA("BasePart") then
+            table.insert(parts, byName)
+        else
+            local group = rigGroups(character)["Cabeza"]
+            if group and #group > 0 then
+                parts = group
+                log("%s: la cabeza tiene %d partes segun los huesos",
+                    character:GetFullName(), #parts)
+            else
+                local head = headPart(character)
+                if head then table.insert(parts, head) end
+            end
+        end
     else
         -- Specific body part
         local partNames = PART_MAP[selection]
@@ -216,12 +366,20 @@ local function getPartsForSelection(character, selection)
         end
     end
 
-    -- v14.10: rig sin nombres R6/R15 (los EXE son Sphere.001, Cube.014...).
-    -- En vez de no pintar nada, se pinta el cuerpo entero. Queda en el log.
+    -- v14.12: rig sin nombres R6/R15 (los EXE son Sphere.001, Cube.014...).
+    -- Se agrupan las partes por hueso para pintar solo esa parte del cuerpo.
+    -- Si el rig no tiene huesos utiles, se pinta todo y queda en el log.
     if #parts == 0 and selection ~= "Accesorios" and selection ~= "Todo" then
-        parts = allBodyParts(character)
-        log("%s no tiene la parte '%s' (rig no R6/R15): se pintan las %d partes del rig",
-            character:GetFullName(), tostring(selection), #parts)
+        local group = rigGroups(character)[selection]
+        if group and #group > 0 then
+            parts = group
+            log("%s: '%s' tiene %d partes segun los huesos del rig",
+                character:GetFullName(), tostring(selection), #parts)
+        else
+            parts = allBodyParts(character)
+            log("%s no tiene la parte '%s' ni huesos utiles: se pintan las %d partes del rig",
+                character:GetFullName(), tostring(selection), #parts)
+        end
     end
 
     return parts
@@ -646,55 +804,115 @@ UCam.BodyBow = UCam.BodyBow or {
     _target = nil,
 }
 
-local BOW_Z = 0.08
+-- v14.12: moño redondeado. Cada lazo es un elipsoide (no una tabla) y
+-- las colas van cortas y detras de la cabeza, asi no parece una antena.
+-- Los tamanos van en unidades del radio de la cabeza (M).
 local BOW_SPECS = {
-    { Name = "LazoIzq", Size = Vector3.new(0.62, 0.42, 0.16), Offset = Vector3.new(-0.40, 0.10, 0), Roll =  22 },
-    { Name = "LazoDer", Size = Vector3.new(0.62, 0.42, 0.16), Offset = Vector3.new( 0.40, 0.10, 0), Roll = -22 },
-    { Name = "Nudo",    Size = Vector3.new(0.26, 0.26, 0.24), Offset = Vector3.new(0, 0.04, 0.04),  Roll = 0 },
-    { Name = "ColaIzq", Size = Vector3.new(0.14, 0.48, 0.10), Offset = Vector3.new(-0.14, -0.34, 0), Roll =  12 },
-    { Name = "ColaDer", Size = Vector3.new(0.14, 0.48, 0.10), Offset = Vector3.new( 0.14, -0.34, 0), Roll = -12 },
+    { Name = "LazoIzq", Size = Vector3.new(0.74, 0.52, 0.26), Offset = Vector3.new(-0.38, 0.16, 0),       Roll =  16, Shape = Enum.PartType.Ball },
+    { Name = "LazoDer", Size = Vector3.new(0.74, 0.52, 0.26), Offset = Vector3.new( 0.38, 0.16, 0),       Roll = -16, Shape = Enum.PartType.Ball },
+    { Name = "Nudo",    Size = Vector3.new(0.32, 0.32, 0.36), Offset = Vector3.new(0, 0.12, 0.05),                          Shape = Enum.PartType.Ball },
+    { Name = "ColaIzq", Size = Vector3.new(0.18, 0.56, 0.14), Offset = Vector3.new(-0.17, -0.20, -0.30), Roll =  12 },
+    { Name = "ColaDer", Size = Vector3.new(0.18, 0.56, 0.14), Offset = Vector3.new( 0.17, -0.20, -0.30), Roll = -12 },
 }
 
---- Altura maxima del rig sobre el punto del hueso (sin contar la raiz).
--- En Kolossos el hueso Head queda a 7.6 y la cabeza visible llega a ~10.9:
--- sin esto el moño salia en el cuello.
-local function rigTopAbove(character, basePos)
+--- Radio de la cabeza a partir de los huesos: distancia del hueso Head al
+-- hueso del cuello/torso. En Kolossos eso da ~1.1 y el moño queda sobre el
+-- craneo, no flotando sobre las puntas del pelo.
+local function headRadius(character)
+    local head = headBone(character)
+    if not head then return nil end
+    local headPos = bonePosition(head)
+    if not headPos then return nil end
+
     local best = nil
-    for _, part in ipairs(character:GetDescendants()) do
-        if part:IsA("BasePart") and part.Name ~= "HumanoidRootPart" then
-            local dx = part.Position.X - basePos.X
-            local dz = part.Position.Z - basePos.Z
-            local horiz = math.sqrt(dx * dx + dz * dz)
-            if horiz <= math.max(3, part.Size.Y) then
-                local top = part.Position.Y + part.Size.Y * 0.5
-                if not best or top > best then best = top end
+    local node = head.Parent
+    while node do
+        if node:IsA("Bone") then
+            local pos = bonePosition(node)
+            if pos then
+                local d = (pos - headPos).Magnitude
+                if not best or d < best then best = d end
+            end
+        end
+        node = node.Parent
+    end
+    if not best then
+        for _, desc in ipairs(character:GetDescendants()) do
+            if desc:IsA("Bone") and desc ~= head then
+                local pos = bonePosition(desc)
+                if pos then
+                    local d = (pos - headPos).Magnitude
+                    if d > 0.05 and (not best or d < best) then best = d end
+                end
             end
         end
     end
-    return best
+    if not best then return nil end
+    return math.clamp(best * 1.15, 0.6, 3)
 end
 
---- Punto de la cabeza: hueso Head animado, parte Head o la parte mas alta.
--- Devuelve CFrame, altura, origen y escala automatica.
+--- Orientacion del cuerpo: el moño gira como el personaje al caminar.
+-- Los huesos exportados traen ejes propios (Blender), asi que no se usan
+-- para girar el moño.
+local function bodyRotation(character)
+    local root = character:FindFirstChild("HumanoidRootPart") or character.PrimaryPart
+    if root and root:IsA("BasePart") then
+        return root.CFrame.Rotation
+    end
+    return nil
+end
+
+-- v14.12: altura y ancho reales de la cabeza, sacados de las partes que
+-- cuelgan del hueso Head. Se recalculan una vez por segundo, no por frame.
+local headMetrics = setmetatable({}, { __mode = "k" })
+local function headBox(character, headPos)
+    local entry = headMetrics[character]
+    local now = os.clock()
+    if entry and (now - entry.time) < 1 then
+        return entry.top, entry.half
+    end
+
+    local top, half = nil, nil
+    local parts = rigGroups(character)["Cabeza"]
+    if parts and #parts > 0 then
+        local cx = 0
+        for _, part in ipairs(parts) do cx += part.Position.X end
+        cx = cx / #parts
+        for _, part in ipairs(parts) do
+            local t = part.Position.Y + part.Size.Y * 0.5 - headPos.Y
+            if not top or t > top then top = t end
+            local w = math.abs(part.Position.X - cx) + part.Size.X * 0.5
+            if not half or w > half then half = w end
+        end
+    end
+
+    headMetrics[character] = { time = now, top = top, half = half }
+    return top, half
+end
+
+--- Punto de la cabeza: hueso Head animado o parte Head.
+-- Devuelve CFrame (arriba de la cabeza), radio/escala M y origen.
 local function bowAnchor(character)
     local bone = headBone(character)
+    local rot = bodyRotation(character)
     if bone then
-        local ok, cf = pcall(function() return bone.TransformedWorldCFrame end)
-        if not ok or typeof(cf) ~= "CFrame" then
-            ok, cf = pcall(function() return bone.WorldCFrame end)
-        end
+        local ok, cf = pcall(function() return bone.WorldCFrame end)
         if ok and typeof(cf) == "CFrame" then
-            local baseY = cf.Position.Y
-            local top = rigTopAbove(character, cf.Position)
-            local lift = math.clamp((top or (baseY + 1.8)) - baseY + 0.25, 0.5, 12)
-            return cf, lift, "hueso " .. bone:GetFullName(), math.clamp(lift / 2, 0.8, 2.5)
+            local top, half = headBox(character, cf.Position)
+            local m = math.clamp(half or headRadius(character) or 1, 0.6, 2)
+            local lift = (top or (m * 1.4)) + 0.04 * m
+            local turn = rot or cf.Rotation
+            return CFrame.new(cf.Position + turn.UpVector * lift) * turn,
+                m, "hueso " .. bone.Name
         end
     end
 
     local part = headPart(character)
     if part then
-        local lift = part.Size.Y * 0.5 + 0.3
-        return part.CFrame, lift, "parte " .. part.Name, math.clamp(part.Size.X / 2, 0.8, 2.5)
+        local m = math.clamp(part.Size.X * 0.5, 0.6, 3)
+        local turn = rot or part.CFrame.Rotation
+        return CFrame.new(part.Position + turn.UpVector * (part.Size.Y * 0.5 + m * 0.1)) * turn,
+            m, "parte " .. part.Name
     end
     return nil
 end
@@ -764,6 +982,7 @@ function UCam.setHairBow(enabled, target)
         part.Size = spec.Size * B.Scale
         part.Color = B.Color
         part.Material = Enum.Material.SmoothPlastic
+        part.Shape = spec.Shape or Enum.PartType.Block
         part.Anchored = true
         part.CanCollide = false
         part.CanQuery = false
@@ -797,9 +1016,9 @@ function UCam.setHairBow(enabled, target)
     local function update()
         if not B.Enabled then return end
         local ch = currentCharacter()
-        local cf, lift, source, auto = nil, 0, nil, 1
+        local cf, m, source = nil, 1, nil
         if ch and ch.Parent then
-            cf, lift, source, auto = bowAnchor(ch)
+            cf, m, source = bowAnchor(ch)
         end
         if not cf then
             for _, entry in ipairs(B._parts) do entry.part.Transparency = 1 end
@@ -807,16 +1026,15 @@ function UCam.setHairBow(enabled, target)
         end
         if B._sourceLogged ~= source then
             B._sourceLogged = source
-            log("moño anclado a %s (altura %.2f, escala auto %.2f)", source, lift, auto)
+            log("moño anclado a %s (radio de cabeza %.2f)", source, m)
         end
-        local size = B.Scale * auto
-        local rootCF = cf * CFrame.new(0, lift, BOW_Z)
+        local size = m * B.Scale
         for _, entry in ipairs(B._parts) do
             local spec = entry.spec
             entry.part.Size = spec.Size * size
-            entry.part.CFrame = rootCF
-                * CFrame.new(spec.Offset * auto)
-                * CFrame.Angles(0, 0, math.rad(spec.Roll))
+            entry.part.CFrame = cf
+                * CFrame.new(spec.Offset * size)
+                * CFrame.Angles(0, 0, math.rad(spec.Roll or 0))
             entry.part.Transparency = 0
         end
     end

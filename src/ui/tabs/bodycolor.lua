@@ -19,7 +19,7 @@ function UCam.build_bodycolor(Window)
     Tab:CreateSection("Mi personaje")
     Tab:CreateParagraph({
         Title = "Control por partes",
-        Content = "Elige una parte (o Todo), ajusta color, material y transparencia, y aplica. Los cambios son locales.",
+        Content = "Elige una parte (o Todo), ajusta color, material y transparencia, y aplica. En los EXE (Kolossos y los demás) cada parte del cuerpo se localiza por los huesos del modelo, así que también puedes pintar solo la cabeza, un brazo o una pierna. Los cambios son locales.",
     })
     Tab:CreateDropdown({
         Name = "Parte",
@@ -139,7 +139,7 @@ function UCam.build_bodycolor(Window)
     Tab:CreateSection("Moño (accesorio local)")
     Tab:CreateParagraph({
         Title = "Moño rosa",
-        Content = "Pone un moño rosa de 5 piezas sobre la cabeza. Elige a quién en «Jugador del moño»: tu personaje u otro jugador. Funciona en cualquier rig, incluido Kolossos y los demás EXE: si el modelo no tiene una parte Head, usa su hueso Head para seguir la animación. Solo lo ves tú y se quita al desactivar el interruptor.",
+        Content = "Pone un moño rosa redondeado (dos lazos, nudo y colas) sobre la cabeza. Elige a quién en «Jugador del moño»: tu personaje u otro jugador. Funciona en cualquier rig, incluido Kolossos y los demás EXE: si el modelo no tiene una parte Head, usa su hueso Head para seguir la animación, y el tamaño sale del radio de la cabeza. Solo lo ves tú y se quita al desactivar el interruptor.",
     })
     -- v14.11: el moño se puede poner a otro jugador (solo lo ves tu).
     local function bowPlayerNames()
