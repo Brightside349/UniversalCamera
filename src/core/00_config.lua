@@ -345,7 +345,7 @@ UCam.Emotes = {
     -- v14.10: logs de diagnostico en la consola (F9) para ver por que un
     -- baile no arranca o por que no se ve en otro jugador. Se apaga en la
     -- pestana Emotes.
-    Debug        = true,
+    Debug        = false,
     -- "local" = el baile empaquetado viaja dentro de UCam y lo maneja
     -- EmoteDriver (cualquier juego, sin permisos de assets).
     -- "asset" = AnimationId por el Animator, solo en experiencias
@@ -1216,7 +1216,7 @@ UCam.Clones = {
     Selected        = 0,      -- índice del clon activo
     MaxClones       = 40,     -- tope total de la sesión
     SourcePlayer    = nil,    -- jugador a clonar (nil = yo)
-    Count           = 6,      -- clones por clonación
+    Count           = 1,      -- clones por clonación
     Spacing         = 3.5,    -- separación de la formación inicial
     Layout          = "Cuadricula",
     Layouts         = { "Cuadricula", "Fila", "Circulo" },
@@ -1237,6 +1237,10 @@ UCam.Clones = {
     -- cambia de personaje (paneles de seleccion del juego), el clon mantiene
     -- su modelo viejo y sigue copiando el movimiento del nuevo por rol de rig.
     KeepDesign      = true,
+    -- v14.14: si el jugador cambia a OTRO modelo (Sonic -> Tails), el clon
+    -- se queda con el modelo viejo y la pose del emote, en vez de rehacerse
+    -- con el modelo nuevo. Se apaga en la pestaña Clones.
+    KeepOldModel    = true,
     _renderConn     = nil,
     _charConns      = {},     -- { [Player] = RBXScriptConnection }
     _accum          = 0,      -- acumulador del limitador de tasa

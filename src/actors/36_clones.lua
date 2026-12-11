@@ -292,6 +292,18 @@ local function buildDesignPairs(model, char)
     return pairs_
 end
 
+--- v14.14: deja el clon congelado con el modelo y la pose que tenia.
+-- Se usa cuando el jugador cambia a otro modelo (Sonic -> Tails) y el
+-- usuario quiere guardar la toma vieja: el clon se queda como estaba en
+-- vez de rehacerse con el modelo nuevo y desarmarse.
+local function freezeClone(clone, why)
+    if not clone then return end
+    clone.frozen = true
+    clone.pairs = {}
+    log("clon %02d congelado con el modelo anterior (%s)",
+        clone.index or 0, tostring(why or "cambio de modelo"))
+end
+
 --- Reengancha un clon al personaje actual de su jugador SIN tocar su modelo.
 local function rebindDesign(clone, char, root)
     if not (clone and clone.model and clone.model.Parent and char and root) then return false end
@@ -584,6 +596,7 @@ local function rebuildOne(clone, char, root)
     clone.sourceChar = char
     clone.sourceRoot = root
     clone.footOffset = computeFootOffset(char, root)
+    clone.frozen = false
     clone.baseRoot = (C.Mode == MODE_FOLLOW) and root.CFrame or nil
     -- v12.7: el modelo cambió, así que el espejo debe reescribir todo.
     clone._lastBase = nil
@@ -698,6 +711,7 @@ local function updateClones(dt)
     local farSkip = math.max(1, math.floor(tonumber(C.FarSkip) or 2))
 
     for _, clone in ipairs(C.Items) do
+        if clone.frozen then continue end
         local model = clone.model
         local player = clone.source
         local char = clone.sourceChar
@@ -711,9 +725,15 @@ local function updateClones(dt)
             if newChar and newRoot then
                 local rebound = rebindDesign(clone, newChar, newRoot)
                 if not rebound and C.KeepDesign then
-                    -- Otro modelo (Sonic -> Tails): se rehace el clon con el
-                    -- diseño nuevo. Conservar la malla vieja desarmaba el
-                    -- cuerpo en la pose del emote.
+                    if C.KeepOldModel then
+                        -- Otro modelo (Sonic -> Tails) y el usuario quiere
+                        -- conservar la toma: el clon se queda como estaba.
+                        freezeClone(clone, "el jugador usa otro modelo")
+                        char = clone.sourceChar
+                        clone._lastRebind = newChar
+                        continue
+                    end
+                    -- Sin "conservar": se rehace el clon con el diseño nuevo.
                     log("clon %02d: el jugador usa otro modelo; se rehace el clon",
                         clone.index or 0)
                     rebuildOne(clone, newChar, newRoot)
@@ -1194,9 +1214,14 @@ function UCam.rebuildClonesFor(player, force)
             if C.KeepDesign and not force then
                 ok = rebindDesign(clone, char, root)
                 if not ok then
-                    log("clon %02d: otro modelo o rig distinto; se rehace el clon",
-                        clone.index or 0)
-                    ok = rebuildOne(clone, char, root)
+                    if C.KeepOldModel then
+                        freezeClone(clone, "otro modelo o rig distinto")
+                        ok = true
+                    else
+                        log("clon %02d: otro modelo o rig distinto; se rehace el clon",
+                            clone.index or 0)
+                        ok = rebuildOne(clone, char, root)
+                    end
                 end
             else
                 ok = rebuildOne(clone, char, root)
@@ -1237,6 +1262,26 @@ function UCam.setClonesKeepDesign(enabled)
             local char, _, root = sourceCharacter(clone.source)
             if char and char ~= clone.sourceChar then
                 if not rebindDesign(clone, char, root) then
+                    rebuildOne(clone, char, root)
+                end
+            end
+        end
+    end
+    return true
+end
+
+--- v14.14: al cambiar de personaje, conservar el modelo anterior del clon
+-- (congelado, con la pose que tenia) en vez de rehacerlo con el nuevo.
+function UCam.setClonesKeepOldModel(enabled)
+    C.KeepOldModel = enabled ~= false
+    if not C.KeepOldModel then
+        -- Al apagarlo, los clones congelados vuelven a seguir al personaje
+        -- actual, con su modelo actual.
+        for _, clone in ipairs(C.Items) do
+            if clone.frozen then
+                local char, _, root = sourceCharacter(clone.source)
+                if char and root then
+                    log("clon %02d descongelado (%s)", clone.index or 0, char.Name)
                     rebuildOne(clone, char, root)
                 end
             end

@@ -139,7 +139,7 @@ function UCam.build_bodycolor(Window)
     Tab:CreateSection("Moño (accesorio local)")
     Tab:CreateParagraph({
         Title = "Moño rosa",
-        Content = "Pone un moño rosa sobre la cabeza. Elige a quién en «Jugador del moño»: tu personaje u otro jugador. Funciona en cualquier rig, incluido Kolossos y los demás EXE: usa el hueso Head para seguir la animación y se apoya en el cráneo, no encima del pelo. Si quieres un moño real, pega el ID de un modelo de la Marketplace en «ID del moño» y pulsa «Usar ese moño»; se descarga como modelo y se ancla igual. Solo lo ves tú y se quita al desactivar el interruptor.",
+        Content = "Pone un moño sobre la cabeza. Por defecto usa el modelo de la Marketplace «Cute Ribbon» (ID 10438234580): se descarga como modelo, se escala al ancho de la cabeza y se apoya dentro del cráneo, así no parece que flota. Elige a quién en «Jugador del moño»: tu personaje u otro jugador. Funciona en cualquier rig, incluido Kolossos y los demás EXE, porque sigue el hueso Head. Puedes pegar otro ID y pulsar «Usar ese moño»; con 0 vuelve al moño de partes rosas. Solo lo ves tú y se quita al desactivar el interruptor.",
     })
     -- v14.11: el moño se puede poner a otro jugador (solo lo ves tu).
     local function bowPlayerNames()
@@ -194,7 +194,7 @@ function UCam.build_bodycolor(Window)
     local bowAssetInput = ""
     Tab:CreateInput({
         Name = "ID del moño (Marketplace)",
-        PlaceholderText = "Ej: 1290033 (vacío = moño incluido)",
+        PlaceholderText = "10438234580 (Cute Ribbon) · 0 = moño de partes",
         RemoveTextAfterFocusLost = false,
         Flag = "BodyHairBowAsset",
         Callback = function(text)

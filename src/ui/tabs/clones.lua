@@ -174,12 +174,18 @@ function UCam.build_clones(Window)
     ClonesTab:CreateSection("Diseño capturado (personajes intercambiables)")
     ClonesTab:CreateParagraph({
         Title   = "Clonar un diseño viejo",
-        Content = "El clon guarda el modelo que tenía el jugador en el momento de crearlo. Si el juego te deja cambiar de personaje con su propio panel (por ejemplo 10 diseños y 7 cupos), el clon sigue mostrando el diseño viejo y aun así copia el movimiento del personaje nuevo: las partes se emparejan por rol (cabeza, torso, brazos, piernas) aunque el rig haya cambiado entre R6 y R15.\n\nLas piezas sin equivalente, como accesorios distintos, se quedan quietas junto al cuerpo. Con 'Conservar diseño' desactivado, el clon se reconstruye con la apariencia actual cuando el jugador respawnea o cambia de personaje.",
+        Content = "El clon guarda el modelo que tenía el jugador en el momento de crearlo. Si el juego te deja cambiar de personaje con su propio panel (por ejemplo 10 diseños y 7 cupos), el clon sigue mostrando el diseño viejo y aun así copia el movimiento del personaje nuevo: las partes se emparejan por rol (cabeza, torso, brazos, piernas) aunque el rig haya cambiado entre R6 y R15.\n\nLas piezas sin equivalente, como accesorios distintos, se quedan quietas junto al cuerpo. Con 'Conservar diseño' desactivado, el clon se reconstruye con la apariencia actual cuando el jugador respawnea o cambia de personaje.\n\nSi cambias a OTRO modelo (Sonic a Tails, por ejemplo) y 'Mantener el modelo anterior' está activado, el clon se queda con el modelo y la pose que tenía: sirve para no perder la toma del emote. Desactívalo para que el clon se rehaga con el modelo nuevo.",
     })
     ClonesTab:CreateToggle({
         Name         = "🧬 Conservar diseño capturado",
         CurrentValue = C.KeepDesign,
         Callback     = function(v) UCam.setClonesKeepDesign(v) end,
+    })
+    -- v14.14: al cambiar de personaje, guardar la toma vieja.
+    ClonesTab:CreateToggle({
+        Name         = "🧊 Mantener el modelo anterior al cambiar de personaje",
+        CurrentValue = C.KeepOldModel,
+        Callback     = function(v) UCam.setClonesKeepOldModel(v) end,
     })
     ClonesTab:CreateButton({
         Name     = "🖼 Recapturar diseño del clon seleccionado",
