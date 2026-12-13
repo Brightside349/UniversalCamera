@@ -35,8 +35,13 @@ local QUANT = 24          -- 1/24 de grado (error maximo 0.042°)
 local POS_SCALE = 1000    -- milesimas de stud
 local VERSION = 1
 
--- Cache: key del personaje -> clip decodificado.
+-- Cache: ruta del pack -> clip decodificado. v14.16: la clave NO es el
+-- personaje. Sonic tiene dos packs y, cacheando por personaje, el segundo
+-- emote devolvia el clip del primero (Jamal seguia bailando al elegir
+-- Sonic Dance).
 Codec._clips = {}
+-- Personajes cuyo pack ya esta en memoria, para isReady/prepared.
+Codec._ready = {}
 -- Cache del payload ya descargado, para no repetir la peticion al cambiar
 -- de personaje o reintentar un baile.
 Codec._sources = {}
@@ -219,8 +224,10 @@ end
 -- Puede hacer yield (descarga). La decodificacion no cede el frame.
 -- @return clip | nil, error
 function Codec.clipFor(key, relPath)
-    local cached = Codec._clips[key]
+    local cacheKey = relPath or key
+    local cached = Codec._clips[cacheKey]
     if cached then
+        if key then Codec._ready[key] = true end
         return cached
     end
 
@@ -233,7 +240,8 @@ function Codec.clipFor(key, relPath)
     if not clip then
         return nil, decodeErr
     end
-    Codec._clips[key] = clip
+    Codec._clips[cacheKey] = clip
+    if key then Codec._ready[key] = true end
     return clip
 end
 
@@ -241,11 +249,12 @@ end
 function Codec.release()
     Codec._clips = {}
     Codec._sources = {}
+    Codec._ready = {}
 end
 
 --- Dice si el baile ya esta en memoria.
 function Codec.isReady(key)
-    return Codec._clips[key] ~= nil
+    return Codec._ready[key] == true or Codec._clips[key] ~= nil
 end
 
 --- Cuantos bailes configurados estan ya cargados, para la UI.

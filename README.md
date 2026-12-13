@@ -745,8 +745,25 @@ para filmar tomas de camara.
 - El baile del clon se escribe en su `Motor6D.Transform` solo en tu cliente:
   no depende de que el original siga en la partida ni de su modelo actual.
 - Pruebas: pack del Jamal (15 juntas × 162 cuadros), selector de emotes y
-  pruebas del repo en 56 (los dos fallos que quedan son anteriores: falta
+  pruebas del repo en 58 (los dos fallos que quedan son anteriores: falta
   `src/emotes/metalsonic.lua` y uno de White World).
+
+### v14.17
+
+- **El Jamal ya mueve brazos y piernas**: el pack conserva los nombres de
+  junta del emote original (`Left Arm`, `Cylinder.032`) y el rig de Sonic
+  nombra sus `Motor6D` por la pieza que mueven (`LArm1`, `LArm3`). El driver
+  solo emparejaba por nombre exacto, así que 8 de las 15 juntas no se
+  encontraban y solo bailaban torso, cabeza, manos y pies. Ahora busca por
+  nombre exacto, por nombre sin espacios ni signos y por una tabla de alias
+  entre ambos estilos (`emotes/01_driver.lua`).
+- **Cambiar de emote ya cambia el baile**: el codec guardaba el clip por
+  personaje, así que al elegir Sonic Dance devolvía el clip del Jamal y
+  seguía bailando el anterior. Ahora la caché va por archivo del pack
+  (`emotes/00_codec.lua`).
+- Pruebas nuevas: el pack del Jamal engancha 15/15 juntas en un rig con los
+  nombres de pieza, y dos emotes del mismo personaje conservan clips
+  distintos.
 
 > Version estable: `v14.5.1`.
 >

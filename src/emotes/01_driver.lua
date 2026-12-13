@@ -71,18 +71,69 @@ local function isNestedRig(character, motor)
     return false
 end
 
+-- v14.16: los packs guardan el nombre de la junta que traia el emote
+-- original ("Left Arm", "Cylinder.032") y el rig de Sonic nombra sus
+-- Motor6D por la pieza que mueven (LArm1, LArm3...). Sin esta tabla, 8 de
+-- las 15 juntas del Jamal no se encontraban: bailaban torso, cabeza, manos
+-- y pies, y brazos y piernas quedaban quietos.
+local BONE_ALIASES = {
+    { "Left Arm",    "LArm1" },
+    { "Right Arm",   "RArm1" },
+    { "Cylinder.032", "LArm3" },
+    { "Cylinder.007", "RArm3" },
+    { "Left Leg",    "LFoot1" },
+    { "Right Leg",   "RLeg1" },
+    { "Cylinder.002", "LFoot3" },
+    { "Cylinder.015", "RLeg3" },
+}
+
+--- Nombre comparable: sin espacios, puntos, guiones ni mayusculas.
+local function plainName(name)
+    return (name:gsub("[%s_%-%.]", "")):lower()
+end
+
+-- Alias en los dos sentidos: el pack pudo guardar el nombre de la pieza o
+-- el del emote original.
+local aliasByPlain = {}
+for _, pair in ipairs(BONE_ALIASES) do
+    local pose, part = plainName(pair[1]), plainName(pair[2])
+    aliasByPlain[pose] = aliasByPlain[pose] or part
+    aliasByPlain[part] = aliasByPlain[part] or pose
+end
+
+--- Indices de las juntas del rig: por Part1 exacto y por nombre comparable.
 local function motorsByName(character)
-    local byName = {}
+    local byName, byPlain = {}, {}
     for _, descendant in ipairs(character:GetDescendants()) do
         if descendant:IsA("Motor6D") and descendant.Part1
             and descendant.Part1:IsDescendantOf(character)
             and (not descendant.Part0 or descendant.Part0:IsDescendantOf(character))
-            and not isNestedRig(character, descendant)
-            and byName[descendant.Part1.Name] == nil then
-            byName[descendant.Part1.Name] = descendant
+            and not isNestedRig(character, descendant) then
+            local name = descendant.Part1.Name
+            if byName[name] == nil then
+                byName[name] = descendant
+            end
+            local plain = plainName(name)
+            if byPlain[plain] == nil then
+                byPlain[plain] = descendant
+            end
         end
     end
-    return byName
+    return byName, byPlain
+end
+
+--- Busca la junta de una pose: nombre exacto, nombre comparable y alias.
+local function findMotor(byName, byPlain, name)
+    local motor = byName[name]
+    if motor then return motor end
+    local plain = plainName(name)
+    motor = byPlain[plain]
+    if motor then return motor end
+    local alias = aliasByPlain[plain]
+    if alias then
+        return byPlain[alias]
+    end
+    return nil
 end
 
 local function isAnimateScript(inst)
@@ -114,12 +165,12 @@ end
 -- @return matched, missing
 function Driver._bind(state)
     local clip = state.clip
-    local byName = motorsByName(state.character)
+    local byName, byPlain = motorsByName(state.character)
     local targets = table.create(clip.count)
     local missing = {}
     local matched = 0
     for index, name in ipairs(clip.names) do
-        local motor = byName[name]
+        local motor = findMotor(byName, byPlain, name)
         targets[index] = motor
         if motor then
             matched += 1

@@ -1780,6 +1780,47 @@ test("el pack del Jamal decodifica con las 15 juntas y los 162 cuadros del emote
     end)
 end)
 
+test("el pack del Jamal engancha las 15 juntas de un rig con nombres de pieza", function()
+    withPackBase(function()
+        local codec = UCam.EmoteCodec
+        codec.release()
+        local clip, err = codec.clipFor("SonicRig", "emotes/sonicjamal.lua")
+        truthy(clip, "el pack decodifica: " .. tostring(err))
+        local rig = newInstance("Model")
+        rig.Name = "RigNombresDePieza"
+        rig.Parent = workspace
+        -- Los Part1 reales del rig de Sonic: el motor se llama por la pieza
+        -- que mueve y el pack trae el nombre de junta del emote original.
+        addMotors(rig, {
+            "Waist", "Body", "Head", "LArm1", "LArm3", "Left Hand",
+            "RArm1", "RArm3", "Right Hand", "LFoot1", "LFoot3",
+            "Sphere.006", "RLeg1", "RLeg3", "Sphere.010",
+        })
+        local ok, msg, detail = UCam.EmoteDriver.start(rig, clip, { Loop = true })
+        truthy(ok, "arranca: " .. tostring(msg))
+        eq(detail.matched, 15, "las 15 juntas enganchan")
+        eq(#detail.missing, 0, "no falta ninguna junta")
+        UCam.EmoteDriver.stop()
+        rig:Destroy()
+    end)
+end)
+
+test("cada emote de un personaje tiene su propio clip en memoria", function()
+    withPackBase(function()
+        local codec = UCam.EmoteCodec
+        codec.release()
+        local jamal = codec.clipFor("Sonic", "emotes/sonicjamal.lua")
+        local dance, err = codec.clipFor("Sonic", "emotes/sonic.lua")
+        truthy(dance, "Sonic Dance decodifica: " .. tostring(err))
+        truthy(jamal ~= dance, "el segundo emote no reutiliza el clip del primero")
+        eq(jamal.count, 15, "Jamal conserva sus 15 juntas")
+        eq(dance.count, 52, "Sonic Dance conserva sus 52 juntas")
+        eq(jamal.frameCount, 162, "Jamal conserva sus 162 cuadros")
+        eq(dance.frameCount, 314, "Sonic Dance conserva sus 314 cuadros")
+        truthy(codec.isReady("Sonic"), "el personaje queda marcado como listo")
+    end)
+end)
+
 test("Sonic tiene dos emotes y el elegido es el que suena", function()
     local E = UCam.Emotes
     local names = UCam.getEmoteVariants("Sonic")
@@ -2076,7 +2117,10 @@ test("cambiar el atributo Character cambia de baile sin respawnear", function()
         codec.release()
         local amy = codec.clipFor("Amy", "emotes/amy.lua")
         local sonic = codec.clipFor("Sonic", "emotes/sonic.lua")
-        local rig, _ = danceRig("UCamDanceRig3", "Amy", unionPoseNames({ amy, sonic }))
+        -- v14.16: el emote por defecto de Sonic es el Jamal.
+        local jamal = codec.clipFor("SonicJamal", "emotes/sonicjamal.lua")
+        UCam.Emotes.Choice = {}
+        local rig, _ = danceRig("UCamDanceRig3", "Amy", unionPoseNames({ amy, sonic, jamal }))
         withDanceCharacter(rig, function()
             UCam.Emotes.AutoPlay = true
             UCam.attachEmoteCharacter(rig)
@@ -2085,7 +2129,7 @@ test("cambiar el atributo Character cambia de baile sin respawnear", function()
 
             rig:SetAttribute("Character", "Sonic")
             eq(UCam.getEmoteStatus().character, "Sonic", "pasa a Sonic")
-            eq(UCam.getEmoteStatus().matched, sonic.count, "baila las poses de Sonic")
+            eq(UCam.getEmoteStatus().matched, jamal.count, "baila el emote elegido de Sonic")
             eq(UCam.EmoteDriver.isRunning(), true, "sin hueco: sigue bailando")
             UCam.Emotes.AutoPlay = false
         end)
