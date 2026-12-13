@@ -1755,6 +1755,44 @@ test("los bailes del repo decodifican con las medidas del export", function()
     end)
 end)
 
+test("el pack del Jamal decodifica con las 15 juntas y los 162 cuadros del emote", function()
+    withPackBase(function()
+        local codec = UCam.EmoteCodec
+        codec.release()
+        local clip, err = codec.clipFor("SonicJamal", "emotes/sonicjamal.lua")
+        truthy(clip, "el pack del Jamal decodifica: " .. tostring(err))
+        eq(clip.count, 15, "juntas del emote adaptado")
+        eq(clip.frameCount, 162, "cuadros del emote adaptado")
+        eq(clip.fps, 30, "fps del export")
+        near(clip.duration, 161 / 30, 1e-4, "duracion del clip")
+        eq(#clip.names, 15, "nombres de pose")
+        local out = table.create(clip.count)
+        local sampled = 0
+        for frame = 0, clip.frameCount - 1, 10 do
+            codec.sample(clip, frame / clip.fps, out)
+            for _, cf in ipairs(out) do
+                truthy(cf.r00 == cf.r00 and cf.r22 == cf.r22, "componentes finitas")
+                near(math.sqrt(cf.r00 * cf.r00 + cf.r10 * cf.r10 + cf.r20 * cf.r20), 1, 1e-3, "columna unitaria")
+            end
+            sampled += 1
+        end
+        truthy(sampled > 10, "se muestrearon bastantes cuadros")
+    end)
+end)
+
+test("Sonic tiene dos emotes y el elegido es el que suena", function()
+    local E = UCam.Emotes
+    local names = UCam.getEmoteVariants("Sonic")
+    eq(#names, 2, "Sonic trae dos emotes")
+    eq(names[1], "Jamal Brazil Groove", "el Jamal va primero")
+    eq(names[2], "Sonic Dance", "Sonic Dance queda como segundo")
+    E.Choice = {}
+    truthy(UCam.setEmoteChoice("Sonic", "Sonic Dance"), "se puede elegir Sonic Dance")
+    eq(E.Choice.Sonic, "Sonic Dance", "la eleccion se recuerda")
+    truthy(not UCam.setEmoteChoice("Sonic", "no existe"), "un nombre desconocido no entra")
+    E.Choice = {}
+end)
+
 test("las poses muestreadas son finitas y sin escalados raros", function()
     withPackBase(function()
         local codec = UCam.EmoteCodec

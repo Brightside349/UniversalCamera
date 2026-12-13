@@ -121,6 +121,73 @@ local function danceKeyFor(name)
     return nil
 end
 
+-- ============================================================
+-- v14.16: VARIOS EMOTES POR PERSONAJE
+-- Dances[clave].Emotes = lista ordenada { { Name, Pack, AnimationId } }.
+-- Si no hay lista, el personaje tiene un solo baile (Pack/AnimationId),
+-- como siempre. E.Choice[clave] recuerda el que eligio el usuario.
+-- ============================================================
+local function variantsFor(key)
+    local dance = key and E.Dances[key]
+    if not dance then return {} end
+    if type(dance.Emotes) == "table" and #dance.Emotes > 0 then
+        return dance.Emotes
+    end
+    return { { Name = key, Pack = dance.Pack, AnimationId = dance.AnimationId } }
+end
+
+--- El emote que toca para un personaje: el elegido o el primero de la lista.
+local function chosenVariant(key)
+    local list = variantsFor(key)
+    if #list == 0 then return nil end
+    local wanted = type(E.Choice) == "table" and E.Choice[key] or nil
+    if wanted then
+        for _, variant in ipairs(list) do
+            if variant.Name == wanted then return variant end
+        end
+    end
+    return list[1]
+end
+
+--- Nombres de los emotes de un personaje, para la pestaña.
+function UCam.getEmoteVariants(key)
+    local names = {}
+    for i, variant in ipairs(variantsFor(key)) do
+        names[i] = variant.Name or ("Emote " .. i)
+    end
+    return names
+end
+
+--- Elige el emote de un personaje. Si ese personaje esta bailando, lo cambia.
+function UCam.setEmoteChoice(key, name)
+    if not E.Dances[key] or type(name) ~= "string" or name == "" then return false end
+    local found = false
+    for _, variant in ipairs(variantsFor(key)) do
+        if variant.Name == name then
+            found = true
+            break
+        end
+    end
+    if not found then return false end
+    E.Choice = E.Choice or {}
+    E.Choice[key] = name
+    if E._key == key and (UCam.EmoteDriver.isRunning() or E._track) then
+        return UCam.playEmote(key)
+    end
+    return true
+end
+
+--- Clon de UCam.Clones sobre el que se baila, si la pestaña lo eligio.
+-- Sigue vivo mientras el clon exista y tenga modelo.
+local function targetClone()
+    local C = UCam.Clones
+    local index = tonumber(E.TargetClone)
+    if not C or not index or index < 1 then return nil end
+    local clone = C.Items[index]
+    if not clone or not clone.model or not clone.model.Parent then return nil end
+    return clone, index
+end
+
 --- Nombre del personaje segun el juego.
 -- El Animate del personaje lee Parent:GetAttribute("Character"), asi que
 -- esa es la fuente. ASUMPTION: si el juego no marca el modelo, se acepta
@@ -253,7 +320,7 @@ local function release()
 end
 
 --- Baila el clip empaquetado en el rig.
-local function playLocal(character, key, packPath, player)
+local function playLocal(character, key, packPath, player, isClone)
     if not UCam.EmoteCodec.isReady(key) and UCam.notify then
         UCam.notify("Emotes", ("Cargando el baile de %s en tu cliente (solo la primera vez)…"):format(tostring(key)), 4)
     end
@@ -265,7 +332,8 @@ local function playLocal(character, key, packPath, player)
 
     -- clipFor cede el frame al descargar: el personaje pudo morir o
     -- cambiarse mientras tanto (y el rig resuelto pudo dejar de ser el suyo).
-    if not character.Parent or resolveRig(player) ~= character then
+    -- Un clon no es el rig del jugador, asi que no se compara con resolveRig.
+    if not character.Parent or (not isClone and resolveRig(player) ~= character) then
         return false, "El personaje cambió mientras se cargaba el baile."
     end
 
@@ -356,7 +424,7 @@ function UCam.stopEmote()
     local wasPlaying = UCam.EmoteDriver.stop() or E._track ~= nil
     release()
     E._character, E._mode, E._match = nil, nil, nil
-    E._key, E._restore, E._targetName = nil, nil, nil
+    E._key, E._restore, E._targetName, E._variant = nil, nil, nil, nil
     return wasPlaying
 end
 
@@ -365,44 +433,59 @@ end
 -- @param playerOverride jugador sobre el que bailar (por defecto, E.Target o tu)
 -- @return ok: boolean, mensaje: string
 function UCam.playEmote(keyOverride, playerOverride)
-    local player = playerOverride or targetPlayer()
-    if not player then
-        logWarn("playEmote: el objetivo '%s' no esta en Players", tostring(E.Target))
-        return false, "El jugador elegido ya no está en la partida."
+    -- v14.16: si la pestaña eligio un clon de UCam.Clones, el baile se
+    -- escribe en su modelo (local: solo lo ves tu). Con playerOverride
+    -- manda el jugador indicado.
+    local clone, cloneIndex = targetClone()
+    if playerOverride then
+        clone, cloneIndex = nil, nil
     end
 
-    local isOther = player ~= UCam.player
-    log("playEmote: objetivo=%s (otro jugador=%s), E.Target=%s, baile pedido=%s",
-        player.Name, tostring(isOther), tostring(E.Target), tostring(keyOverride))
-
-    local character = resolveRig(player)
+    local player, character
+    if clone then
+        player = clone.source or UCam.player
+        character = clone.model
+    else
+        player = playerOverride or targetPlayer()
+        if not player then
+            logWarn("playEmote: el objetivo '%s' no esta en Players", tostring(E.Target))
+            return false, "El jugador elegido ya no está en la partida."
+        end
+        character = resolveRig(player)
+    end
     if not character or not character.Parent then
         rememberPending(player)
         return false, "Sin personaje todavía."
     end
 
+    local isOther = (not clone) and (player ~= UCam.player)
+    log("playEmote: objetivo=%s (clon=%s, otro jugador=%s), E.Target=%s, baile pedido=%s",
+        character:GetFullName(), tostring(clone ~= nil), tostring(isOther),
+        tostring(E.Target), tostring(keyOverride))
+
     local key = keyOverride or characterKey(character)
     if not key then
         rememberPending(player)
         logWarn("playEmote: %s no tiene atributo Character ni nombre de baile (%s)",
-            player.Name, describe(character))
+            tostring(player and player.Name), describe(character))
         return false, "El personaje no está marcado con el atributo \"Character\"."
     end
 
-    local dance = E.Dances[key]
+    local dance = chosenVariant(key)
     if not dance then
-        logWarn("playEmote: no hay baile configurado para la clave '%s' de %s", tostring(key), player.Name)
+        logWarn("playEmote: no hay baile configurado para la clave '%s'", tostring(key))
         return false, ("No hay baile configurado para %s."):format(tostring(key))
     end
 
-    log("playEmote: baile=%s, origen=%s, rig=%s", key, isLocalSource() and "local" or "asset", describe(character))
+    log("playEmote: personaje=%s, emote=%s, origen=%s, rig=%s", key, tostring(dance.Name),
+        isLocalSource() and "local" or "asset", describe(character))
 
     release()
     UCam.EmoteDriver.stop()
 
     local ok, message
     if isLocalSource() and dance.Pack then
-        ok, message = playLocal(character, key, dance.Pack, player)
+        ok, message = playLocal(character, key, dance.Pack, player, clone ~= nil)
         if not ok and dance.AnimationId and dance.AnimationId ~= "" then
             warn(("[UCam] Baile local de %s fallo (%s); se prueba con el asset."):format(key, message))
             ok, message = playAsset(character, key, dance)
@@ -416,8 +499,13 @@ function UCam.playEmote(keyOverride, playerOverride)
 
     if ok then
         E._key = key
+        E._variant = dance.Name
         E._restore = true
-        E._targetName = isOther and player.Name or nil
+        if clone then
+            E._targetName = ("Clon %02d · %s"):format(cloneIndex, player and player.Name or "?")
+        else
+            E._targetName = isOther and player.Name or nil
+        end
         E._pendingTarget = nil
     else
         logWarn("playEmote: fallo el baile %s sobre %s: %s", key, player.Name, tostring(message))
@@ -442,6 +530,7 @@ function UCam.getEmoteStatus()
         playing     = driver.playing or track ~= nil,
         mode        = E._mode,
         character   = E._character,
+        variant     = E._variant,
         target      = E._targetName,
         source      = E.Source,
         speed       = E.Speed or 1,
@@ -653,6 +742,8 @@ UCam.trackConnection(RunService.Heartbeat:Connect(function(dt)
 
     if not E._restore or not E._key then return end
     if UCam.EmoteDriver.isRunning() or E._track then return end
+    -- v14.16: el modelo de un clon no se rehace; si se perdio, se para.
+    if targetClone() then return end
 
     retryAccum = retryAccum + WATCH_EVERY
     if retryAccum < RETRY_EVERY then return end

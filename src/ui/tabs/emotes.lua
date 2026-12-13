@@ -82,6 +82,8 @@ function UCam.build_emotes(Window)
     })
 
     local SELF_OPTION = "Yo (mi personaje)"
+    -- v14.16: la lista incluye los clones de la pestaña Clones, para poder
+    -- ponerles un emote aunque el original haya cambiado de personaje.
     local function playerOptions()
         local options = { SELF_OPTION }
         for _, player in ipairs(game:GetService("Players"):GetPlayers()) do
@@ -89,10 +91,20 @@ function UCam.build_emotes(Window)
                 table.insert(options, player.Name)
             end
         end
+        if UCam.getCloneTargets then
+            for _, entry in ipairs(UCam.getCloneTargets()) do
+                table.insert(options, entry.label)
+            end
+        end
         return options
     end
 
     local function currentOptionLabel()
+        local C = UCam.Clones
+        local index = tonumber(E.TargetClone)
+        if C and index and C.Items[index] then
+            return ("Clon %02d · %s"):format(index, C.Items[index].source and C.Items[index].source.Name or "?")
+        end
         if type(E.Target) == "string" and E.Target ~= "" then
             return E.Target
         end
@@ -109,7 +121,14 @@ function UCam.build_emotes(Window)
             local value = UCam.resolveDropdownValue(options)
             if not value then return end
             local wasPlaying = UCam.EmoteDriver.isRunning() or E._track ~= nil
-            E.Target = (value == SELF_OPTION) and nil or value
+            local cloneIndex = tonumber(value:match("^Clon (%d+)"))
+            if value == SELF_OPTION then
+                E.Target, E.TargetClone = nil, nil
+            elseif cloneIndex then
+                E.Target, E.TargetClone = nil, cloneIndex
+            else
+                E.Target, E.TargetClone = value, nil
+            end
             if wasPlaying then
                 local ok, msg = UCam.playEmote()
                 if not ok then
@@ -120,14 +139,81 @@ function UCam.build_emotes(Window)
     })
 
     Tab:CreateButton({
-        Name = "🔄 Actualizar lista de jugadores",
+        Name = "🔄 Actualizar lista de objetivos",
         Callback = function()
             local options = playerOptions()
             if targetDropdown and type(targetDropdown.Refresh) == "function" then
                 targetDropdown:Refresh(options)
                 targetDropdown:Set(currentOptionLabel())
             end
-            UCam.notify("Emotes", ("Jugadores disponibles: %d."):format(#options - 1), 3)
+            UCam.notify("Emotes", ("Objetivos disponibles: %d (jugadores y clones)."):format(#options - 1), 3)
+        end,
+    })
+
+    -- ============================================================
+    -- v14.16: EMOTE POR PERSONAJE
+    -- Un personaje puede tener varios bailes (Sonic: Jamal y Sonic Dance).
+    -- Se elige el personaje, el emote y el objetivo de arriba.
+    -- ============================================================
+    Tab:CreateSection("Emote por personaje")
+    Tab:CreateParagraph({
+        Title = "Varios emotes por personaje",
+        Content = "Cada personaje puede tener más de un emote. Elige el personaje y el emote, y ponlo sobre el objetivo de 'Bailar en': tu personaje, otro jugador o un clon. La elección es la que suena con la tecla. Un clon conserva su modelo aunque te cambies de personaje, así que puedes dejarlo parado y darle un emote distinto al tuyo.",
+    })
+
+    local characters = {}
+    for key in pairs(E.Dances) do characters[#characters + 1] = key end
+    table.sort(characters)
+    local selectedCharacter = characters[1]
+
+    local function variantNamesOf(key)
+        local names = UCam.getEmoteVariants(key)
+        return #names > 0 and names or { "(sin emotes)" }
+    end
+
+    local emoteDropdown
+    Tab:CreateDropdown({
+        Name = "Personaje",
+        Options = characters,
+        CurrentOption = { selectedCharacter },
+        MultipleOptions = false,
+        Flag = "UCamEmoteCharacter",
+        Callback = function(options)
+            local value = UCam.resolveDropdownValue(options)
+            if not value then return end
+            selectedCharacter = value
+            if emoteDropdown and type(emoteDropdown.Refresh) == "function" then
+                local names = variantNamesOf(value)
+                emoteDropdown:Refresh(names)
+                local chosen = type(E.Choice) == "table" and E.Choice[value] or nil
+                emoteDropdown:Set({ chosen or names[1] })
+            end
+        end,
+    })
+
+    local initialChoice = type(E.Choice) == "table" and E.Choice[selectedCharacter] or nil
+    local initialNames = variantNamesOf(selectedCharacter)
+    emoteDropdown = Tab:CreateDropdown({
+        Name = "Emote",
+        Options = initialNames,
+        CurrentOption = { initialChoice or initialNames[1] },
+        MultipleOptions = false,
+        Flag = "UCamEmoteVariant",
+        Callback = function(options)
+            local value = UCam.resolveDropdownValue(options)
+            if not value then return end
+            local ok = UCam.setEmoteChoice(selectedCharacter, value)
+            if ok then
+                UCam.notify("Emotes", ("Emote de %s: %s"):format(selectedCharacter, value), 3)
+            end
+        end,
+    })
+
+    Tab:CreateButton({
+        Name = "▶ Poner este emote al objetivo",
+        Callback = function()
+            local ok, msg = UCam.playEmote(selectedCharacter)
+            UCam.notify("Emotes", msg, ok and 4 or 5, { important = not ok })
         end,
     })
 
@@ -199,6 +285,7 @@ function UCam.build_emotes(Window)
             UCam.notify("Emotes", table.concat({
                 ("Personaje: %s"):format(status.character or "no detectado"),
                 ("Bailando en: %s"):format(status.target or "tu personaje"),
+                ("Emote: %s"):format(status.variant or "—"),
                 ("Reproduciendo: %s · modo %s"):format(status.playing and "sí" or "no", status.mode or "—"),
                 ("Articulaciones: %s"):format(joints),
                 ("Clip: %s s · %s fps · %s cuadros"):format(
@@ -262,7 +349,7 @@ function UCam.build_emotes(Window)
     Tab:CreateSection("Personajes con baile")
     Tab:CreateParagraph({
         Title = "Bailes cargados",
-        Content = "Amy, Sonic, Knuckles, Cream y Metal Sonic. El personaje se detecta por el atributo \"Character\" del modelo (el mismo que usa el Animate del juego); si el juego no lo marca, se acepta el nombre del modelo cuando coincide.",
+        Content = "Amy, Sonic (Jamal Brazil Groove y Sonic Dance), Knuckles, Cream y Metal Sonic. El personaje se detecta por el atributo \"Character\" del modelo (el mismo que usa el Animate del juego); si el juego no lo marca, se acepta el nombre del modelo cuando coincide.",
     })
     Tab:CreateDropdown({
         Name = "Origen del baile",

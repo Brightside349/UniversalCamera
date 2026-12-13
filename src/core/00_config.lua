@@ -354,9 +354,25 @@ UCam.Emotes = {
     -- Target = nombre de otro jugador para bailar sobre el (solo en tu
     -- cliente); nil = tu personaje. Se elige en la pestaña Emotes.
     Target       = nil,
+    -- v14.16: un personaje puede tener varios emotes. Dances[clave].Emotes
+    -- es la lista ordenada ({ Name, Pack, AnimationId }); el primero es el
+    -- que suena si no se elige otro. Choice[clave] recuerda la elección.
+    Choice       = {},
+    -- v14.16: índice en UCam.Clones.Items del clon sobre el que bailar.
+    -- nil = jugador (Target o tú). El clon es local: nadie más lo ve.
+    TargetClone  = nil,
     Dances       = {
         Amy      = { Pack = "emotes/amy.lua",      AnimationId = "rbxassetid://100087556277798" },
-        Sonic    = { Pack = "emotes/sonic.lua",    AnimationId = "rbxassetid://105029386873522" },
+        Sonic    = {
+            -- v14.16: el Jamal trae 15 juntas adaptadas del emote real
+            -- (asset 83796130837213) y va primero: es el baile de la tecla.
+            Emotes       = {
+                { Name = "Jamal Brazil Groove", Pack = "emotes/sonicjamal.lua" },
+                { Name = "Sonic Dance", Pack = "emotes/sonic.lua", AnimationId = "rbxassetid://105029386873522" },
+            },
+            Pack         = "emotes/sonicjamal.lua",
+            AnimationId  = "rbxassetid://105029386873522",
+        },
         Knuckles = { Pack = "emotes/knuckles.lua" },
         -- Rat Dance real (asset 119386711855761) adaptado al rig de Cream.
         Cream    = { Pack = "emotes/cream.lua" },

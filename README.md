@@ -730,6 +730,24 @@ para filmar tomas de camara.
   jugadores siguen visibles (47 en total).
 - El Loader apunta al tag `v14.5.1`.
 
+### v14.16
+
+- **Varios emotes por personaje**: `Dances[personaje].Emotes` es una lista
+  ordenada de `{ Name, Pack, AnimationId }`. Sonic estrena **Jamal Brazil
+  Groove** (`src/emotes/sonicjamal.lua`: 15 juntas adaptadas del emote real
+  `83796130837213`, 162 cuadros a 30 fps) y conserva **Sonic Dance**. El
+  primero es el que responde a la tecla; `E.Choice[personaje]` recuerda el
+  elegido en **Personajes → 🕺 Emotes → Emote por personaje**.
+- **El emote va donde tú quieras**: el desplegable **Bailar en** lista tu
+  personaje, los demás jugadores y los **clones** de la pestaña Clones
+  (`E.TargetClone`). Así puedes dejar un Sonic clonado quieto, cambiarte de
+  personaje y ponerle el Jamal o el Sonic Dance a ese clon sin tocar el tuyo.
+- El baile del clon se escribe en su `Motor6D.Transform` solo en tu cliente:
+  no depende de que el original siga en la partida ni de su modelo actual.
+- Pruebas: pack del Jamal (15 juntas × 162 cuadros), selector de emotes y
+  pruebas del repo en 56 (los dos fallos que quedan son anteriores: falta
+  `src/emotes/metalsonic.lua` y uno de White World).
+
 > Version estable: `v14.5.1`.
 >
 > Novedades v11: pestaña 🪑 Props (spawn por ID, mover con cámara, rotar,
