@@ -242,8 +242,13 @@ function UCam.stopPerfMonitor()
     P.Enabled = false
 
     if P._conn then
-        pcall(function() P._conn:Disconnect() end)
+        local conn = P._conn
         P._conn = nil
+        if UCam.untrackConnection then
+            pcall(UCam.untrackConnection, conn)
+        else
+            pcall(function() conn:Disconnect() end)
+        end
     end
 
     removeHooks()

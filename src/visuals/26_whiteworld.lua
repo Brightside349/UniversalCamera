@@ -1344,8 +1344,10 @@ end
 -- ============================================================
 -- CONEXIONES
 -- ============================================================
+local playerConns = {}
 local function hookPlayer(player)
-    UCam.trackConnection(
+    if playerConns[player] then return end
+    playerConns[player] = UCam.trackConnection(
         player.CharacterAdded:Connect(function()
             refreshCharacters()
             if W.Enabled or (CS and CS.Enabled) then
@@ -1382,7 +1384,18 @@ UCam.trackConnection(
 
 if UCam.Players.PlayerRemoving then
     UCam.trackConnection(
-        UCam.Players.PlayerRemoving:Connect(function()
+        UCam.Players.PlayerRemoving:Connect(function(player)
+            -- v14.18: al irse un jugador se suelta su CharacterAdded; antes
+            -- quedaba en el registry con el modelo viejo retenido.
+            local conn = playerConns[player]
+            if conn then
+                playerConns[player] = nil
+                if UCam.untrackConnection then
+                    pcall(UCam.untrackConnection, conn)
+                else
+                    pcall(function() conn:Disconnect() end)
+                end
+            end
             refreshCharacters()
             notifyCSPlayersChanged()
         end),

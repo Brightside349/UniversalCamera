@@ -1112,8 +1112,15 @@ function UCam.setHairBow(enabled, target)
     B.Enabled = enabled
 
     if B._conn then
-        pcall(function() B._conn:Disconnect() end)
+        local conn = B._conn
         B._conn = nil
+        -- v14.18: tambien sale del registry; antes cada vez que se ponia o
+        -- quitaba el moño quedaba una entrada muerta en UCam._connections.
+        if UCam.untrackConnection then
+            pcall(UCam.untrackConnection, conn)
+        else
+            pcall(function() conn:Disconnect() end)
+        end
     end
     for _, entry in ipairs(B._parts) do
         if entry.part then pcall(function() entry.part:Destroy() end) end

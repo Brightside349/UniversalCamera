@@ -838,11 +838,18 @@ end
 -- AUTOSAVE con debounce
 -- ============================================================
 function UCam.scheduleSave()
+    -- v14.18: sin AutoSave no se escribe nada solo. Antes cada cambio disparaba
+    -- un JSONEncode completo (props, marcas, rutas...) y escribia el archivo
+    -- aunque la siguiente sesion ya no lo iba a leer.
+    if not (UCam.Persistence and UCam.Persistence.AutoSave) then
+        return false
+    end
     if saveTimer then task.cancel(saveTimer) end
     saveTimer = task.delay(AUTOSAVE_DELAY, function()
         saveTimer = nil
         pcall(UCam.saveConfig)
     end)
+    return true
 end
 
 -- ============================================================
@@ -955,6 +962,12 @@ end
 function UCam.initPersistence()
     if not HAS_FS then
         warn("[UCam] Persistencia: writefile/readfile no disponibles. Config no persistirá.")
+        return false
+    end
+    -- v14.18: por defecto NO se restaura la configuracion de la sesion
+    -- anterior. Si se quiere el comportamiento viejo, activar
+    -- UCam.Persistence.AutoLoad = true antes de llamar aqui.
+    if not (UCam.Persistence and UCam.Persistence.AutoLoad) then
         return false
     end
     local ok, err = UCam.loadConfig()

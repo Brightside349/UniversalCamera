@@ -564,7 +564,7 @@ function UCam.build_camaras(Window)
     })
     CamTab:CreateToggle({
         Name = "Zoom con la rueda",
-        CurrentValue = UCam.CamCore.WheelZoom ~= false,
+        CurrentValue = UCam.CamCore.WheelZoom == true,
         Callback = function(v) UCam.CamCore.WheelZoom = v end,
     })
     CamTab:CreateSlider({

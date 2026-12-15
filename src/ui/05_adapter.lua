@@ -234,15 +234,25 @@ end
 -- Dropdowns siempre, dentro de un task.spawn). Rayfield no lo hacia, asi que
 -- con la migracion a WindUI abrir una pestana "activaba" sola todas sus
 -- opciones: el preset de iluminacion, el modo de camara, el filtro inicial...
--- Esta compuerta descarta esos callbacks sinteticos. Se arma recien en el
--- siguiente Heartbeat: para entonces la creacion ya termino y el task.spawn
--- interno de la libreria ya consumio el callback inicial.
+-- Esta compuerta descarta esos callbacks sinteticos.
+-- v14.18: se arma DESPUES de crear el control. ui/90_builder arma las pestanas
+-- por trozos y createNative cede el frame (coroutine.yield) antes de crear cada
+-- elemento: si el presupuesto del frame se agotaba justo ahi, el Heartbeat
+-- pasaba antes de que el control existiera, la compuerta ya estaba armada y su
+-- callback inicial se ejecutaba como si el usuario lo hubiera tocado (las
+-- notificaciones "Marca" al cargar salian de los toggles de esa pestana).
+-- Cada CreateX llama gate.arm() cuando createNative ya devolvio el control.
 local function initialGate()
-    local gate = { armed = false }
-    task.spawn(function()
-        UCam.RunService.Heartbeat:Wait()
-        gate.armed = true
-    end)
+    local gate = { armed = false, _started = false }
+    function gate.arm()
+        if gate._started then return gate end
+        gate._started = true
+        task.spawn(function()
+            UCam.RunService.Heartbeat:Wait()
+            gate.armed = true
+        end)
+        return gate
+    end
     return gate
 end
 
@@ -331,6 +341,7 @@ function TabProxy:CreateToggle(spec)
         end,
     })
     if not native then return nil end
+    gate.arm()
 
     proxy = attach({ kind = "Toggle", Flag = spec.Flag }, native, initial, function(value)
         local flag = value == true
@@ -376,6 +387,7 @@ function TabProxy:CreateSlider(spec)
         end,
     })
     if not native then return nil end
+    gate.arm()
 
     proxy = attach({ kind = "Slider", Flag = spec.Flag }, native, initial, function(value)
         local numeric = tonumber(value)
@@ -459,6 +471,7 @@ function TabProxy:CreateDropdown(spec)
         end,
     })
     if not native then return nil end
+    gate.arm()
 
     if lazy then
         local built = false
@@ -546,6 +559,7 @@ function TabProxy:CreateInput(spec)
         end,
     })
     if not native then return nil end
+    gate.arm()
 
     proxy = attach({ kind = "Input", Flag = spec.Flag }, native, initial, function(value)
         local text = tostring(value or "")
@@ -631,6 +645,7 @@ function TabProxy:CreateColorPicker(spec)
         end,
     })
     if not native then return nil end
+    gate.arm()
 
     proxy = attach({ kind = "Colorpicker", Flag = spec.Flag }, native, initial, function(value)
         if typeof(value) ~= "Color3" then return end

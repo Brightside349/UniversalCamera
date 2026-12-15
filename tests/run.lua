@@ -3427,6 +3427,51 @@ test("siluetas independientes pintan personajes con color y ojos sin tocar el ma
 end)
 
 -- ============================================================
+-- v14.18: AJUSTES POR DEFECTO Y SESION LIMPIA
+-- ============================================================
+print("\n== Ajustes por defecto y sesion limpia ==")
+
+test("el zoom con la rueda y la persistencia automatica vienen apagados", function()
+    eq(UCam.CamCore.WheelZoom, false, "WheelZoom por defecto")
+    truthy(UCam.Persistence ~= nil, "existe UCam.Persistence")
+    eq(UCam.Persistence.AutoLoad, false, "no auto-carga config")
+    eq(UCam.Persistence.AutoSave, false, "no auto-guarda config")
+end)
+
+test("no restaura la configuracion de una sesion anterior", function()
+    local path = "UniversalCamera/" .. tostring(game.PlaceId) .. "/config_v8.json"
+    local savedPresets = UCam.BodyColor.Presets
+    local savedAutoLoad = UCam.Persistence.AutoLoad
+    UCam.BodyColor.Presets = {}
+
+    -- Config "vieja" con un preset de BodyColor y una marca guardados.
+    writefile(path, '{"_bodyColorPresets":{"Prueba":{"Parts":{},"Accessories":{}}},"_version":"12.5"}')
+
+    local ok = UCam.initPersistence()
+    eq(ok, false, "initPersistence no carga sin AutoLoad")
+    eq(UCam.BodyColor.Presets.Prueba, nil, "no restaura los presets guardados")
+    eq(#UCam.Watermark.Items, 0, "no coloca marcas guardadas")
+
+    -- scheduleSave con el task.delay del entorno corre al instante: si
+    -- guardara solo, el archivo cambiaria.
+    writefile(path, "{}")
+    UCam.scheduleSave()
+    eq(readfile(path), "{}", "scheduleSave no sobrescribe el archivo")
+
+    -- La API manual sigue disponible si se activa AutoLoad a proposito.
+    writefile(path, '{"_bodyColorPresets":{"Prueba":{"Parts":{},"Accessories":{}}},"_version":"12.5"}')
+    UCam.Persistence.AutoLoad = true
+    local loaded = UCam.initPersistence()
+    eq(loaded, true, "con AutoLoad activo si carga")
+    truthy(UCam.BodyColor.Presets.Prueba ~= nil, "restaura el preset guardado al activarlo")
+
+    UCam.Persistence.AutoLoad = savedAutoLoad
+    UCam.BodyColor.Presets = savedPresets
+    delfile(path)
+    eq(isfile(path), false, "archivo de prueba borrado")
+end)
+
+-- ============================================================
 -- RESULTADO
 -- ============================================================
 print(("\n%d pruebas correctas, %d fallidas"):format(passed, failed))

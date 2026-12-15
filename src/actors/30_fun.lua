@@ -750,7 +750,13 @@ local function startFun()
     -- El personaje puede reemplazarse al respawn mientras Fun sigue activo.
     -- Reconstruir cache y snapshots evita operar sobre partes destruidas.
     if UCam.Fun._characterAddedConn then
-        UCam.Fun._characterAddedConn:Disconnect()
+        local old = UCam.Fun._characterAddedConn
+        UCam.Fun._characterAddedConn = nil
+        if UCam.untrackConnection then
+            pcall(UCam.untrackConnection, old)
+        else
+            pcall(function() old:Disconnect() end)
+        end
     end
     UCam.Fun._characterAddedConn = UCam.trackConnection(UCam.player.CharacterAdded:Connect(function()
         task.defer(function()
@@ -801,8 +807,13 @@ local function stopFun()
         UCam.Fun._descendantRemovingConn = nil
     end
     if UCam.Fun._characterAddedConn then
-        UCam.Fun._characterAddedConn:Disconnect()
+        local old = UCam.Fun._characterAddedConn
         UCam.Fun._characterAddedConn = nil
+        if UCam.untrackConnection then
+            pcall(UCam.untrackConnection, old)
+        else
+            pcall(function() old:Disconnect() end)
+        end
     end
     
     -- v7: Limpiar cache

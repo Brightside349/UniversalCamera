@@ -20,8 +20,11 @@ end
 -- ============================================================
 function UCam.Unload()
     pcall(function()
-        -- Guardar config antes de limpiar (v8)
-        if UCam.saveConfig then pcall(UCam.saveConfig) end
+        -- Guardar config antes de limpiar (v8). v14.18: solo si AutoSave
+        -- esta activo; por defecto la sesion no deja config para la siguiente.
+        if UCam.saveConfig and UCam.Persistence and UCam.Persistence.AutoSave then
+            pcall(UCam.saveConfig)
+        end
 
         -- Stop all active modules
         if UCam.stopFun then UCam.stopFun() end

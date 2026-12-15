@@ -1077,7 +1077,7 @@ end
 -- por defecto no la consume, pero algunos juegos/GUIs la marcan igual y el
 -- FOV se quedaba clavado.
 function UCam.handleWheelZoom(input)
-    if UCam.CamCore.WheelZoom == false then return end
+    if UCam.CamCore.WheelZoom ~= true then return end
     if UCam.Spectate.Active then return end -- ahí la rueda controla la distancia
     if UCam.Director.Active then return end -- el FOV lo manda el waypoint
     if not UCam.freeCamEnabled then return end

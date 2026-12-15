@@ -400,8 +400,15 @@ local function startKeyframePlayer(model, sequence, clipName)
     }
     function player:Stop()
         if self._conn then
-            pcall(function() self._conn:Disconnect() end)
+            local conn = self._conn
             self._conn = nil
+            -- v14.18: sacarla tambien del registry; antes quedaba ahi para
+            -- siempre y guardaba viva la tabla de keyframes y los motores.
+            if UCam.untrackConnection then
+                pcall(UCam.untrackConnection, conn)
+            else
+                pcall(function() conn:Disconnect() end)
+            end
         end
         for motor, transform in pairs(self._rest) do
             if motor.Parent then

@@ -765,7 +765,27 @@ para filmar tomas de camara.
   nombres de pieza, y dos emotes del mismo personaje conservan clips
   distintos.
 
-> Version estable: `v14.5.1`.
+### v14.18
+
+- **Sin notificaciones "Marca" al cargar**: la UI disparaba el callback inicial
+  de cada control al crearlo. Los toggles de la pestaña Marca aplicaban su
+  estilo sin marca seleccionada y avisaban "Selecciona o coloca una marca
+  primero.". Ahora los callbacks iniciales esperan a que el control esté
+  creado (`ui/05_adapter.lua`).
+- **Arranca limpio**: la persistencia entre sesiones viene apagada
+  (`UCam.Persistence = { AutoLoad = false, AutoSave = false }` en
+  `core/00_config.lua`). Ya no se lee `UniversalCamera/<PlaceId>/config_v8.json`
+  al iniciar ni se guarda solo en cada cambio. La API manual
+  (`saveConfig`/`loadConfig`/export/import) sigue disponible si se activa.
+- **Zoom con la rueda apagado por defecto**: `WheelZoom = false` en
+  `core/00_config.lua`; se activa en **Cámaras → Lente**.
+- **Estabilidad**: se liberan conexiones que antes quedaban colgadas
+  (`Props Animador`, `Modelo`, `Cuerpo`, `Diversión`, `Rendimiento` y el hook
+  de `CharacterAdded` de `Mundo blanco`).
+- Pruebas nuevas: el zoom con la rueda y la persistencia automática vienen
+  apagados, y no se restaura la configuración de una sesión anterior.
+
+> Version estable: `v14.18`.
 >
 > Novedades v11: pestaña 🪑 Props (spawn por ID, mover con cámara, rotar,
 > escalar, snap al suelo, colisión y persistencia), eliminación de opciones
@@ -775,7 +795,7 @@ para filmar tomas de camara.
 
 Pega el contenido de `Loader.lua` en el entorno de ejecucion. El Loader
 descarga las partes de `src/` desde GitHub raw y usa jsDelivr como fallback.
-La version publicada apunta al tag `v14.5.1`.
+La version publicada apunta al tag `v14.18`.
 
 Para probar una rama de desarrollo, cambia temporalmente:
 
@@ -786,7 +806,7 @@ local VERSION = "main"
 Para una ejecucion reproducible, conserva un tag:
 
 ```lua
-local VERSION = "v14.5.1"
+local VERSION = "v14.18"
 ```
 
 ## Interfaz (v13)

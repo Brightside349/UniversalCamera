@@ -11,7 +11,7 @@ function UCam.build_info(Window)
         Title = "Controles básicos",
         Content =
         "Clic derecho + mouse → rotar cámara\n" ..
-        "Rueda del mouse → zoom (FOV)\n" ..
+        "Rueda del mouse → zoom (FOV) si está activo en Cámaras → Lente\n" ..
         "Shift → sprint\n" ..
         "WASD + Espacio / Ctrl → movimiento\n" ..
         "Delete → mostrar/ocultar UI\n" ..

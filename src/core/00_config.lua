@@ -297,7 +297,7 @@ UCam.SecurityCam = {
 UCam.CamCore = {
     SmoothZoom    = true,    -- interpolar FOV al usar la rueda (en vez de salto)
     ZoomSpeed     = 10,      -- velocidad del lerp de FOV
-    WheelZoom     = true,    -- v12.9: la rueda cambia el FOV en cámara libre
+    WheelZoom     = false,   -- v14.18: apagado por defecto; se activa en Cámaras → Lente
     ZoomStep      = 3,       -- v12.9: grados de FOV por muesca de la rueda
     TargetFOV     = nil,     -- FOV objetivo para smooth zoom
     AutoExposure  = false,  -- ajustar brillo automáticamente según dónde mira la cámara
@@ -305,6 +305,19 @@ UCam.CamCore = {
     -- v11: MotionBlur/MBAmount eliminados (sin efecto real).
     -- Save/Load de posiciones de cámara (5 slots)
     SavedPositions = {},    -- { [1] = CFrame, ... }
+}
+
+-- ============================================================
+-- v14.18: PERSISTENCIA ENTRE SESIONES
+-- El script guardaba solo en UniversalCamera/<PlaceId>/config_v8.json y lo
+-- volvia a cargar al arrancar: props, marcas, filtros, teclas y ajustes de
+-- una sesion anterior reaparecian en la siguiente. Ahora arranca limpio.
+-- La API manual (saveConfig/loadConfig/exportConfig/importConfig) sigue
+-- disponible, pero no se llama sola salvo que se active aqui.
+-- ============================================================
+UCam.Persistence = {
+    AutoLoad = false,   -- leer el config guardado al iniciar
+    AutoSave = false,   -- guardar solo en cada cambio (scheduleSave)
 }
 
 -- ============================================================

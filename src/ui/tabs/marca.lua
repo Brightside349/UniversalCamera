@@ -398,6 +398,6 @@ function UCam.build_marca(Window)
 
     Tab:CreateParagraph({
         Title = "Solo en tu cliente",
-        Content = "Las marcas se guardan por juego y reaparecen solas la próxima sesión. Si el juego cambia de mapa, vuelve a colocarlas donde quieras.",
+        Content = "Las marcas son solo de esta sesión: al recargar el script el mapa empieza sin marcas. Si el juego cambia de mapa, vuelve a colocarlas donde quieras.",
     })
 end

@@ -77,12 +77,24 @@ local function placeModel(model, cf)
 end
 
 local function stopConnection()
+    -- v14.18: untrackConnection desconecta y saca la conexion del registry.
+    -- Antes solo se desconectaba y cada cambio de modelo dejaba entradas
+    -- viejas guardadas para siempre.
     if S._conn then
-        pcall(function() S._conn:Disconnect() end)
+        local conn = S._conn
         S._conn = nil
+        if UCam.untrackConnection then
+            pcall(UCam.untrackConnection, conn)
+        else
+            pcall(function() conn:Disconnect() end)
+        end
     end
     for _, conn in ipairs(S._charConns or {}) do
-        pcall(function() conn:Disconnect() end)
+        if UCam.untrackConnection then
+            pcall(UCam.untrackConnection, conn)
+        else
+            pcall(function() conn:Disconnect() end)
+        end
     end
     S._charConns = {}
 end
