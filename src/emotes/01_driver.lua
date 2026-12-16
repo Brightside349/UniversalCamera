@@ -101,9 +101,10 @@ for _, pair in ipairs(BONE_ALIASES) do
     aliasByPlain[part] = aliasByPlain[part] or pose
 end
 
---- Indices de las juntas del rig: por Part1 exacto y por nombre comparable.
+--- Indices de las juntas del rig: por Part1 exacto, por nombre comparable y
+-- por par "Part0>Part1" (un rig puede repetir Part1.Name; el par lo distingue).
 local function motorsByName(character)
-    local byName, byPlain = {}, {}
+    local byName, byPlain, byPair = {}, {}, {}
     for _, descendant in ipairs(character:GetDescendants()) do
         if descendant:IsA("Motor6D") and descendant.Part1
             and descendant.Part1:IsDescendantOf(character)
@@ -117,14 +118,22 @@ local function motorsByName(character)
             if byPlain[plain] == nil then
                 byPlain[plain] = descendant
             end
+            if descendant.Part0 then
+                local pair = descendant.Part0.Name .. ">" .. name
+                if byPair[pair] == nil then
+                    byPair[pair] = descendant
+                end
+            end
         end
     end
-    return byName, byPlain
+    return byName, byPlain, byPair
 end
 
---- Busca la junta de una pose: nombre exacto, nombre comparable y alias.
-local function findMotor(byName, byPlain, name)
-    local motor = byName[name]
+--- Busca la junta de una pose: par exacto, nombre exacto, comparable y alias.
+local function findMotor(byName, byPlain, byPair, name)
+    local motor = byPair[name]
+    if motor then return motor end
+    motor = byName[name]
     if motor then return motor end
     local plain = plainName(name)
     motor = byPlain[plain]
@@ -165,12 +174,12 @@ end
 -- @return matched, missing
 function Driver._bind(state)
     local clip = state.clip
-    local byName, byPlain = motorsByName(state.character)
+    local byName, byPlain, byPair = motorsByName(state.character)
     local targets = table.create(clip.count)
     local missing = {}
     local matched = 0
     for index, name in ipairs(clip.names) do
-        local motor = findMotor(byName, byPlain, name)
+        local motor = findMotor(byName, byPlain, byPair, name)
         targets[index] = motor
         if motor then
             matched += 1

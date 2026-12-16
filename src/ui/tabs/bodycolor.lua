@@ -134,12 +134,13 @@ function UCam.build_bodycolor(Window)
     -- ============================================================
     -- v14.10: MOÑO LOCAL
     -- Sirve tambien en rigs EXE (Kolossos, Tails Doll, Fleetway) que no
-    -- tienen una parte "Head": se ancla al hueso Head del modelo.
+    -- tienen una parte "Head": se ancla a la pieza visible de la cabeza
+    -- (o al hueso Head como respaldo).
     -- ============================================================
     Tab:CreateSection("Moño (accesorio local)")
     Tab:CreateParagraph({
         Title = "Moño rosa",
-        Content = "Pone un moño sobre la cabeza. Por defecto usa el modelo de la Marketplace «Cute Ribbon» (ID 10438234580): se descarga como modelo, se escala al ancho de la cabeza y se apoya dentro del cráneo, así no parece que flota. Elige a quién en «Jugador del moño»: tu personaje u otro jugador. Funciona en cualquier rig, incluido Kolossos y los demás EXE, porque sigue el hueso Head. Puedes pegar otro ID y pulsar «Usar ese moño»; con 0 vuelve al moño de partes rosas. Solo lo ves tú y se quita al desactivar el interruptor.",
+        Content = "Pone un moño sobre la cabeza. Por defecto usa el modelo de la Marketplace «Cute Ribbon» (ID 10438234580): se descarga como modelo, se escala al ancho de la cabeza y se apoya dentro del cráneo, así no parece que flota. Elige a quién en «Jugador del moño»: tu personaje u otro jugador. Funciona en cualquier rig, incluido Kolossos y los demás EXE, porque sigue la pieza visible de la cabeza (la parte Head o el cráneo), que es la que se mueve con la animación. Puedes pegar otro ID y pulsar «Usar ese moño»; con 0 vuelve al moño de partes rosas. Solo lo ves tú y se quita al desactivar el interruptor.",
     })
     -- v14.11: el moño se puede poner a otro jugador (solo lo ves tu).
     local function bowPlayerNames()

@@ -785,7 +785,22 @@ para filmar tomas de camara.
 - Pruebas nuevas: el zoom con la rueda y la persistencia automática vienen
   apagados, y no se restaura la configuración de una sesión anterior.
 
-> Version estable: `v14.18`.
+### v14.19
+
+- **Moño anclado a la cabeza real en Kolossos**: en el rig de Kolossos el hueso
+  `Head` se queda en la pose inicial; la cabeza visible se mueve con los
+  `Motor6D` de sus piezas. El moño se anclaba al hueso y se quedaba atrás al
+  moverse o al inclinarse la cabeza. Ahora se ancla a la pieza visible de la
+  cabeza (la parte `Head` si existe; si no, la pieza del cráneo más cercana al
+  hueso `Head`, que en Kolossos es `Sphere.013`). El ancla se lee cada frame,
+  así que el moño acompaña el movimiento y la inclinación de la cabeza. El
+  hueso `Head` queda como respaldo para rigs deformados por huesos.
+- **Its Dynamite para más personajes**: packs empaquetados de Its Dynamite para
+  Amy, Sonic, Knuckles, Cream, Blaze, 2011X, Kolossos, Fletway, Tails, Silver,
+  Tripware y Eggman (`src/emotes/*dynamite.lua`). El driver empareja juntas
+  también por el par `Part0>Part1` (`emotes/01_driver.lua`).
+
+> Version estable: `v14.19`.
 >
 > Novedades v11: pestaña 🪑 Props (spawn por ID, mover con cámara, rotar,
 > escalar, snap al suelo, colisión y persistencia), eliminación de opciones
@@ -795,7 +810,7 @@ para filmar tomas de camara.
 
 Pega el contenido de `Loader.lua` en el entorno de ejecucion. El Loader
 descarga las partes de `src/` desde GitHub raw y usa jsDelivr como fallback.
-La version publicada apunta al tag `v14.18`.
+La version publicada apunta al tag `v14.19`.
 
 Para probar una rama de desarrollo, cambia temporalmente:
 
@@ -806,7 +821,7 @@ local VERSION = "main"
 Para una ejecucion reproducible, conserva un tag:
 
 ```lua
-local VERSION = "v14.18"
+local VERSION = "v14.19"
 ```
 
 ## Interfaz (v13)

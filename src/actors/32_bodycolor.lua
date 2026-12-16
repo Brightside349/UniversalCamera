@@ -879,24 +879,79 @@ local function percentile(values, p)
     return values[index]
 end
 
--- v14.15: altura, ancho y adelanto de la cabeza medidos EN EL ESPACIO DEL
--- HUESO Head (Y = arriba del hueso, -Z = delante). Asi el moño sigue la
--- inclinacion de la cabeza en los emotes. Antes se medía en el mundo y se
--- colocaba con la rotacion del cuerpo: al agacharse, el ancla se quedaba
--- dentro del craneo.
-local function headShape(character, headCF)
+--- v14.19: primera BasePart llamada Head (R6/R15, Sonic y casi todos los
+-- EXE). En Kolossos solo existe el hueso Head, no una pieza con ese nombre.
+local function namedHeadPart(character)
+    for _, desc in ipairs(character:GetDescendants()) do
+        if desc:IsA("BasePart") and desc.Name == "Head" then
+            return desc
+        end
+    end
+    return nil
+end
+
+--- v14.19: pieza visible que hace de craneo cuando el rig no tiene una
+-- pieza "Head" (Kolossos). Los huesos de Kolossos se quedan en la pose
+-- inicial: la cabeza visible se mueve con sus Motor6D, no con el hueso
+-- Head. Por eso el moño se ancla a la pieza del craneo. Se elige la pieza
+-- grande y cerca del hueso Head; el umbral de volumen deja fuera el pelo
+-- y las puntas gigantes (Sphere.007 en Kolossos).
+local function craniumPart(character, parts)
+    if not parts or #parts == 0 then return nil end
+    local volumes, maxVolume = {}, 0
+    for _, part in ipairs(parts) do
+        local v = part.Size.X * part.Size.Y * part.Size.Z
+        volumes[part] = v
+        if v > maxVolume then maxVolume = v end
+    end
+    if maxVolume <= 0 then return nil end
+
+    local bone = headBone(character)
+    local bonePos = bone and bonePosition(bone)
+    local best, bestDist = nil, nil
+    for _, part in ipairs(parts) do
+        if volumes[part] >= maxVolume * 0.15 then
+            local d = bonePos and (part.Position - bonePos).Magnitude or 0
+            -- Cerca del hueso Head y, a igualdad, la pieza mas grande.
+            if not best or d < bestDist - 0.05
+                or (math.abs(d - bestDist) <= 0.05 and volumes[part] > volumes[best]) then
+                best, bestDist = part, d
+            end
+        end
+    end
+    return best or parts[1]
+end
+
+-- v14.15 / v14.19: altura, ancho y adelanto de la cabeza medidos EN EL
+-- ESPACIO DE LA PIEZA ANCLA (la parte Head, o el craneo en Kolossos). Esa
+-- pieza sigue la animacion por su Motor6D, asi que el moño acompaña la
+-- inclinacion y el vaiven de la cabeza. Antes se media en el espacio del
+-- hueso Head, que en Kolossos no se mueve, y el moño se quedaba atras.
+local function headShape(character)
     local entry = headMetrics[character]
     local now = os.clock()
-    if entry and (now - entry.time) < 1 then
-        return entry.top, entry.half, entry.forward
+    if entry and entry.anchor and entry.anchor.Parent
+        and (now - entry.time) < 1 then
+        return entry.top, entry.half, entry.forward, entry.anchor
+    end
+
+    local parts = rigGroups(character)["Cabeza"]
+    if not parts or #parts == 0 then
+        headMetrics[character] = { time = now }
+        return nil, nil, nil, nil
+    end
+    local anchor = namedHeadPart(character) or craniumPart(character, parts)
+    if not anchor then
+        headMetrics[character] = { time = now }
+        return nil, nil, nil, nil
     end
 
     local top, half, forward = nil, nil, nil
-    local parts = rigGroups(character)["Cabeza"]
-    if parts and #parts > 1 then
+    local cf = anchor.CFrame
+    if #parts > 1 then
         local tops, halves, zs = {}, {}, {}
         for _, part in ipairs(parts) do
-            local p = headCF:PointToObjectSpace(part.Position)
+            local p = cf:PointToObjectSpace(part.Position)
             tops[#tops + 1] = p.Y + part.Size.Y * 0.5
             halves[#halves + 1] = math.abs(p.X) + part.Size.X * 0.5
             zs[#zs + 1] = p.Z
@@ -909,33 +964,44 @@ local function headShape(character, headCF)
         if middle then forward = middle - 0.2 * half end
     end
 
-    -- Hueso con otros ejes (exports raros): no se usa el espacio local.
+    -- Ancla con otros ejes (exports raros): no se usa el espacio local.
     if top and (top < 0.2 or top > 12) then top, forward = nil, nil end
 
-    headMetrics[character] = { time = now, top = top, half = half, forward = forward }
-    return top, half, forward
+    headMetrics[character] = { time = now, top = top, half = half,
+        forward = forward, anchor = anchor }
+    return top, half, forward, anchor
 end
 
---- Punto de la cabeza: hueso Head animado o parte Head.
--- Devuelve CFrame (arriba de la cabeza), radio/escala M y origen.
+--- Punto de la cabeza: pieza visible animada (parte Head o craneo), con
+-- el hueso Head como respaldo. Devuelve CFrame (arriba de la cabeza),
+-- radio/escala M y origen.
 local function bowAnchor(character)
     local bone = headBone(character)
     if bone then
-        local ok, cf = pcall(function() return bone.WorldCFrame end)
-        if ok and typeof(cf) == "CFrame" then
-            local top, half, forward = headShape(character, cf)
+        local top, half, forward, anchor = headShape(character)
+        if anchor and anchor.Parent then
             local m = math.clamp(half or headRadius(character) or 1, 0.6, 2)
-            -- v14.15: el ancla sale del propio hueso Head, asi que sigue su
-            -- inclinacion. Queda en el tope de la cabeza y un poco delante
-            -- (encima de los ojos), no dentro del craneo.
+            -- El ancla sale de la pieza de la cabeza, asi que sigue su
+            -- inclinacion y su movimiento. Queda en el tope de la cabeza y
+            -- un poco delante (encima de los ojos), no dentro del craneo.
             local lift = top or (m * 1.2)
             local z = forward or 0
-            return cf * CFrame.new(0, lift, z), m,
-                ("hueso %s (arriba %.2f, delante %.2f)"):format(bone.Name, lift, z)
+            return anchor.CFrame * CFrame.new(0, lift, z), m,
+                ("pieza %s (arriba %.2f, delante %.2f)"):format(anchor.Name, lift, z)
+        end
+
+        -- Respaldo: hueso Head en rigs deformados por huesos o sin piezas
+        -- de cabeza utiles.
+        local ok, cf = pcall(function() return bone.WorldCFrame end)
+        if ok and typeof(cf) == "CFrame" then
+            local m = math.clamp(headRadius(character) or 1, 0.6, 2)
+            local lift = m * 1.2
+            return cf * CFrame.new(0, lift, 0), m,
+                ("hueso %s"):format(bone.Name)
         end
     end
 
-    local part = headPart(character)
+    local part = namedHeadPart(character) or headPart(character)
     if part then
         local m = math.clamp(part.Size.X * 0.5, 0.6, 3)
         local lift = part.Size.Y * 0.5 + m * 0.05

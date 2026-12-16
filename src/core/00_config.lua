@@ -375,20 +375,74 @@ UCam.Emotes = {
     -- nil = jugador (Target o tú). El clon es local: nadie más lo ve.
     TargetClone  = nil,
     Dances       = {
-        Amy      = { Pack = "emotes/amy.lua",      AnimationId = "rbxassetid://100087556277798" },
+        Amy      = {
+            Emotes       = {
+                { Name = "Amy", Pack = "emotes/amy.lua", AnimationId = "rbxassetid://100087556277798" },
+                { Name = "Its Dynamite", Pack = "emotes/amydynamite.lua" },
+            },
+            Pack         = "emotes/amy.lua",
+            AnimationId  = "rbxassetid://100087556277798",
+        },
         Sonic    = {
             -- v14.16: el Jamal trae 15 juntas adaptadas del emote real
             -- (asset 83796130837213) y va primero: es el baile de la tecla.
             Emotes       = {
                 { Name = "Jamal Brazil Groove", Pack = "emotes/sonicjamal.lua" },
                 { Name = "Sonic Dance", Pack = "emotes/sonic.lua", AnimationId = "rbxassetid://105029386873522" },
+                { Name = "Its Dynamite", Pack = "emotes/sonicdynamite.lua" },
             },
             Pack         = "emotes/sonicjamal.lua",
             AnimationId  = "rbxassetid://105029386873522",
         },
-        Knuckles = { Pack = "emotes/knuckles.lua" },
+        Knuckles = {
+            Emotes       = {
+                { Name = "Knuckles", Pack = "emotes/knuckles.lua" },
+                { Name = "Its Dynamite", Pack = "emotes/knucklesdynamite.lua" },
+            },
+            Pack         = "emotes/knuckles.lua",
+        },
         -- Rat Dance real (asset 119386711855761) adaptado al rig de Cream.
-        Cream    = { Pack = "emotes/cream.lua" },
+        Cream    = {
+            Emotes       = {
+                { Name = "Cream", Pack = "emotes/cream.lua" },
+                { Name = "Its Dynamite", Pack = "emotes/creamdynamite.lua" },
+            },
+            Pack         = "emotes/cream.lua",
+        },
+        -- v14.19: Its Dynamite (asset 71692479017439) adaptado al rig de
+        -- cada personaje visible del juego (killer o superviviente).
+        Blaze    = {
+            Emotes = { { Name = "Its Dynamite", Pack = "emotes/blazedynamite.lua" } },
+            Pack   = "emotes/blazedynamite.lua",
+        },
+        ["2011X"] = {
+            Emotes = { { Name = "Its Dynamite", Pack = "emotes/2011xdynamite.lua" } },
+            Pack   = "emotes/2011xdynamite.lua",
+        },
+        Kolossos = {
+            Emotes = { { Name = "Its Dynamite", Pack = "emotes/kolossosdynamite.lua" } },
+            Pack   = "emotes/kolossosdynamite.lua",
+        },
+        Fletway  = {
+            Emotes = { { Name = "Its Dynamite", Pack = "emotes/fletwaydynamite.lua" } },
+            Pack   = "emotes/fletwaydynamite.lua",
+        },
+        Tails    = {
+            Emotes = { { Name = "Its Dynamite", Pack = "emotes/tailsdynamite.lua" } },
+            Pack   = "emotes/tailsdynamite.lua",
+        },
+        Silver   = {
+            Emotes = { { Name = "Its Dynamite", Pack = "emotes/silverdynamite.lua" } },
+            Pack   = "emotes/silverdynamite.lua",
+        },
+        Tripware = {
+            Emotes = { { Name = "Its Dynamite", Pack = "emotes/tripwaredynamite.lua" } },
+            Pack   = "emotes/tripwaredynamite.lua",
+        },
+        Eggman   = {
+            Emotes = { { Name = "Its Dynamite", Pack = "emotes/eggmandynamite.lua" } },
+            Pack   = "emotes/eggmandynamite.lua",
+        },
         -- Clip R15 de 0,6 s (asset 113552953347762) adaptado al rig de Metal
         -- Sonic del juego (Waist/Torso/Head, brazos Larm1..Rhand, piernas
         -- Lleg1..Rfoot).
