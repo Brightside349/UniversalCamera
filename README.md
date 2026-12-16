@@ -800,7 +800,23 @@ para filmar tomas de camara.
   Tripware y Eggman (`src/emotes/*dynamite.lua`). El driver empareja juntas
   también por el par `Part0>Part1` (`emotes/01_driver.lua`).
 
-> Version estable: `v14.19`.
+### v14.20
+
+- **Moño: pieza de anclaje seleccionable**: en **Cuerpo → Moño** hay un
+  desplegable «Pieza donde se ancla el moño» con todas las piezas del modelo
+  del jugador elegido (por ejemplo `Sphere.013`, `Sphere.012`, `Sphere.007` en
+  Kolossos). El moño se apoya en la cara de arriba de esa pieza y la sigue con
+  su `CFrame`, así que se mueve igual que la pieza elegida. «Automático
+  (cráneo)» mantiene la elección automática. El botón «Cargar piezas del
+  modelo» actualiza la lista.
+- **Ajustes del moño**: «Tamaño del moño» ampliado (0.2 a 4) y tres sliders
+  nuevos (subir/bajar, izquierda/derecha, atrás/adelante, de -6 a 6 studs)
+  para colocarlo con precisión sobre la pieza ancla.
+- **Altura automática corregida**: el anclaje automático usa solo el tamaño de
+  la pieza de la cabeza (el cráneo), sin contar el pelo alto ni las puntas,
+  que antes dejaban el moño flotando encima de la cabeza.
+
+> Version estable: `v14.20`.
 >
 > Novedades v11: pestaña 🪑 Props (spawn por ID, mover con cámara, rotar,
 > escalar, snap al suelo, colisión y persistencia), eliminación de opciones
@@ -810,7 +826,7 @@ para filmar tomas de camara.
 
 Pega el contenido de `Loader.lua` en el entorno de ejecucion. El Loader
 descarga las partes de `src/` desde GitHub raw y usa jsDelivr como fallback.
-La version publicada apunta al tag `v14.19`.
+La version publicada apunta al tag `v14.20`.
 
 Para probar una rama de desarrollo, cambia temporalmente:
 
@@ -821,7 +837,7 @@ local VERSION = "main"
 Para una ejecucion reproducible, conserva un tag:
 
 ```lua
-local VERSION = "v14.19"
+local VERSION = "v14.20"
 ```
 
 ## Interfaz (v13)

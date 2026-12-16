@@ -140,7 +140,7 @@ function UCam.build_bodycolor(Window)
     Tab:CreateSection("Moño (accesorio local)")
     Tab:CreateParagraph({
         Title = "Moño rosa",
-        Content = "Pone un moño sobre la cabeza. Por defecto usa el modelo de la Marketplace «Cute Ribbon» (ID 10438234580): se descarga como modelo, se escala al ancho de la cabeza y se apoya dentro del cráneo, así no parece que flota. Elige a quién en «Jugador del moño»: tu personaje u otro jugador. Funciona en cualquier rig, incluido Kolossos y los demás EXE, porque sigue la pieza visible de la cabeza (la parte Head o el cráneo), que es la que se mueve con la animación. Puedes pegar otro ID y pulsar «Usar ese moño»; con 0 vuelve al moño de partes rosas. Solo lo ves tú y se quita al desactivar el interruptor.",
+        Content = "Pone un moño sobre la cabeza. Por defecto usa el modelo de la Marketplace «Cute Ribbon» (ID 10438234580): se descarga como modelo, se escala al ancho de la pieza de anclaje y se apoya en ella. Elige a quién en «Jugador del moño»: tu personaje u otro jugador. En «Pieza donde se ancla el moño» puedes elegir cualquier pieza del modelo (por ejemplo Sphere.013, Sphere.012 o Sphere.007 en Kolossos): el moño queda pegado a esa pieza y la sigue cuando se mueve. Pulsa «Cargar piezas del modelo» para actualizar la lista. Con «Automático (cráneo)» elige solo la pieza de la cabeza. Usa «Tamaño del moño» y los tres ajustes (vertical, lateral y frontal) para colocarlo y darle el tamaño que quieras. Puedes pegar otro ID y pulsar «Usar ese moño»; con 0 vuelve al moño de partes rosas. Solo lo ves tú y se quita al desactivar el interruptor.",
     })
     -- v14.11: el moño se puede poner a otro jugador (solo lo ves tu).
     local function bowPlayerNames()
@@ -150,6 +150,7 @@ function UCam.build_bodycolor(Window)
         end
         return names
     end
+    local refreshBowPartList = function() end
     local bowTargetDropdown
     bowTargetDropdown = Tab:CreateDropdown({
         Name = "Jugador del moño",
@@ -160,6 +161,7 @@ function UCam.build_bodycolor(Window)
         Callback = function(opt)
             local name = UCam.resolveDropdownValue(opt)
             UCam.BodyBow.TargetName = (name and name ~= "Yo mismo") and name or nil
+            refreshBowPartList()
             if UCam.BodyBow.Enabled then
                 local ok, msg = UCam.setHairBow(true)
                 UCam.notify("Cuerpo", msg, 4, { important = not ok })
@@ -182,12 +184,70 @@ function UCam.build_bodycolor(Window)
             UCam.notify("Cuerpo", msg, 4, { important = not ok })
         end,
     })
+    -- v14.20: pieza del modelo donde se ancla el moño. En Kolossos cada
+    -- pieza se mueve con su propio Motor6D, asi que se puede elegir la que
+    -- siga a la cabeza en el juego.
+    local BOW_AUTO = "Automático (cráneo)"
+    local function bowPartOptions()
+        local names = { BOW_AUTO }
+        for _, name in ipairs(UCam.bowBodyParts()) do
+            names[#names + 1] = name
+        end
+        return names
+    end
+    local bowAnchorDropdown
+    bowAnchorDropdown = Tab:CreateDropdown({
+        Name = "Pieza donde se ancla el moño",
+        Options = bowPartOptions(),
+        CurrentOption = { UCam.BodyBow.AnchorPart or BOW_AUTO },
+        MultipleOptions = false,
+        Flag = "BodyHairBowAnchorPart",
+        Callback = function(opt)
+            local name = UCam.resolveDropdownValue(opt)
+            local _, msg = UCam.setHairBowAnchor(name)
+            UCam.notify("Cuerpo", msg, 3)
+        end,
+    })
+    refreshBowPartList = function()
+        pcall(function() bowAnchorDropdown:Refresh(bowPartOptions()) end)
+    end
+    Tab:CreateButton({
+        Name = "🔄 Cargar piezas del modelo",
+        Callback = function()
+            refreshBowPartList()
+            UCam.notify("Cuerpo", "Lista de piezas actualizada.", 3)
+        end,
+    })
     Tab:CreateSlider({
-        Name = "Tamaño del moño", Range = { 0.4, 2 }, Increment = 0.05,
+        Name = "Tamaño del moño", Range = { 0.2, 4 }, Increment = 0.05,
         CurrentValue = UCam.BodyBow.Scale,
         Flag = "BodyHairBowScale",
         Callback = function(value)
             UCam.setHairBowScale(value)
+        end,
+    })
+    Tab:CreateSlider({
+        Name = "Moño: subir / bajar", Range = { -6, 6 }, Increment = 0.05,
+        CurrentValue = (UCam.BodyBow.Offset and UCam.BodyBow.Offset.Y) or 0,
+        Flag = "BodyHairBowOffsetY",
+        Callback = function(value)
+            UCam.setHairBowAdjust("y", value)
+        end,
+    })
+    Tab:CreateSlider({
+        Name = "Moño: izquierda / derecha", Range = { -6, 6 }, Increment = 0.05,
+        CurrentValue = (UCam.BodyBow.Offset and UCam.BodyBow.Offset.X) or 0,
+        Flag = "BodyHairBowOffsetX",
+        Callback = function(value)
+            UCam.setHairBowAdjust("x", value)
+        end,
+    })
+    Tab:CreateSlider({
+        Name = "Moño: atrás / adelante", Range = { -6, 6 }, Increment = 0.05,
+        CurrentValue = (UCam.BodyBow.Offset and UCam.BodyBow.Offset.Z) or 0,
+        Flag = "BodyHairBowOffsetZ",
+        Callback = function(value)
+            UCam.setHairBowAdjust("z", value)
         end,
     })
     -- v14.13: moño real de la Marketplace. Se descarga como modelo (igual

@@ -810,6 +810,13 @@ UCam.BodyBow = UCam.BodyBow or {
     -- ("Cute Ribbon"). 0 = moño hecho con partes rosas.
     AssetId = 10438234580,
     _asset = nil,
+    -- v14.20: pieza del modelo donde se ancla el moño (nil = automatico:
+    -- craneo). En Kolossos cada pieza se mueve con su propio Motor6D, asi
+    -- que el usuario puede elegir la pieza que de verdad sigue a la cabeza.
+    AnchorPart = nil,
+    -- v14.20: ajuste fino en studs, en ejes de la pieza ancla.
+    -- X = lateral (+ derecha), Y = vertical (+ arriba), Z = frontal (+ adelante).
+    Offset = Vector3.new(0, 0, 0),
 }
 
 -- v14.14: tamano real de la malla del moño, medido en Studio con
@@ -922,11 +929,12 @@ local function craniumPart(character, parts)
     return best or parts[1]
 end
 
--- v14.15 / v14.19: altura, ancho y adelanto de la cabeza medidos EN EL
--- ESPACIO DE LA PIEZA ANCLA (la parte Head, o el craneo en Kolossos). Esa
--- pieza sigue la animacion por su Motor6D, asi que el moño acompaña la
--- inclinacion y el vaiven de la cabeza. Antes se media en el espacio del
--- hueso Head, que en Kolossos no se mueve, y el moño se quedaba atras.
+-- v14.15 / v14.19 / v14.20: alto y ancho medidos EN EL ESPACIO DE LA
+-- PIEZA ANCLA (la parte Head, o el craneo en Kolossos). Esa pieza sigue la
+-- animacion por su Motor6D, asi que el moño acompaña la inclinacion y el
+-- vaiven de la cabeza. v14.20: se usa solo el tamaño de la pieza ancla,
+-- no el de todas las piezas de la cabeza. Antes se median tambien el pelo
+-- alto (Sphere.007) y las puas, y el moño quedaba flotando sobre la cabeza.
 local function headShape(character)
     local entry = headMetrics[character]
     local now = os.clock()
@@ -935,59 +943,59 @@ local function headShape(character)
         return entry.top, entry.half, entry.forward, entry.anchor
     end
 
-    local parts = rigGroups(character)["Cabeza"]
-    if not parts or #parts == 0 then
-        headMetrics[character] = { time = now }
-        return nil, nil, nil, nil
-    end
-    local anchor = namedHeadPart(character) or craniumPart(character, parts)
+    local anchor = namedHeadPart(character)
     if not anchor then
+        local parts = rigGroups(character)["Cabeza"]
+        anchor = craniumPart(character, parts)
+    end
+    if not anchor or not anchor.Parent then
         headMetrics[character] = { time = now }
         return nil, nil, nil, nil
     end
 
-    local top, half, forward = nil, nil, nil
-    local cf = anchor.CFrame
-    if #parts > 1 then
-        local tops, halves, zs = {}, {}, {}
-        for _, part in ipairs(parts) do
-            local p = cf:PointToObjectSpace(part.Position)
-            tops[#tops + 1] = p.Y + part.Size.Y * 0.5
-            halves[#halves + 1] = math.abs(p.X) + part.Size.X * 0.5
-            zs[#zs + 1] = p.Z
-        end
-        half = math.max(percentile(halves, 0.75) or 1, 0.6)
-        -- 85 % de los topes: el craneo y las puas de arriba, sin la melena
-        -- alta de atras, que antes ponia el moño flotando.
-        top = percentile(tops, 0.85)
-        local middle = percentile(zs, 0.5)
-        if middle then forward = middle - 0.2 * half end
-    end
-
-    -- Ancla con otros ejes (exports raros): no se usa el espacio local.
-    if top and (top < 0.2 or top > 12) then top, forward = nil, nil end
-
+    local s = anchor.Size
+    local top = s.Y * 0.5
+    local half = math.max(s.X * 0.5, 0.3)
     headMetrics[character] = { time = now, top = top, half = half,
-        forward = forward, anchor = anchor }
-    return top, half, forward, anchor
+        forward = 0, anchor = anchor }
+    return top, half, 0, anchor
+end
+
+--- v14.20: pieza del modelo elegida por el usuario para anclar el moño.
+local function selectedAnchorPart(character)
+    local B = UCam.BodyBow
+    local name = B and B.AnchorPart
+    if not name or name == "" then return nil end
+    local part = character:FindFirstChild(name, true)
+    if part and part:IsA("BasePart") then return part end
+    return nil
 end
 
 --- Punto de la cabeza: pieza visible animada (parte Head o craneo), con
 -- el hueso Head como respaldo. Devuelve CFrame (arriba de la cabeza),
 -- radio/escala M y origen.
 local function bowAnchor(character)
+    -- v14.20: pieza elegida a mano en la pestana Cuerpo. El moño se apoya
+    -- en la cara de arriba de esa pieza y la sigue con su CFrame.
+    local chosen = selectedAnchorPart(character)
+    if chosen then
+        local s = chosen.Size
+        local m = math.clamp(s.X * 0.5, 0.3, 3)
+        return chosen.CFrame * CFrame.new(0, s.Y * 0.5, 0), m,
+            ("pieza elegida %s"):format(chosen.Name)
+    end
+
     local bone = headBone(character)
     if bone then
         local top, half, forward, anchor = headShape(character)
         if anchor and anchor.Parent then
-            local m = math.clamp(half or headRadius(character) or 1, 0.6, 2)
+            local m = math.clamp(half or headRadius(character) or 1, 0.3, 3)
             -- El ancla sale de la pieza de la cabeza, asi que sigue su
-            -- inclinacion y su movimiento. Queda en el tope de la cabeza y
-            -- un poco delante (encima de los ojos), no dentro del craneo.
+            -- inclinacion y su movimiento. Queda en el tope del craneo.
             local lift = top or (m * 1.2)
             local z = forward or 0
             return anchor.CFrame * CFrame.new(0, lift, z), m,
-                ("pieza %s (arriba %.2f, delante %.2f)"):format(anchor.Name, lift, z)
+                ("pieza %s (arriba %.2f)"):format(anchor.Name, lift)
         end
 
         -- Respaldo: hueso Head en rigs deformados por huesos o sin piezas
@@ -1003,7 +1011,7 @@ local function bowAnchor(character)
 
     local part = namedHeadPart(character) or headPart(character)
     if part then
-        local m = math.clamp(part.Size.X * 0.5, 0.6, 3)
+        local m = math.clamp(part.Size.X * 0.5, 0.3, 3)
         local lift = part.Size.Y * 0.5 + m * 0.05
         return part.CFrame * CFrame.new(0, lift, 0), m, "parte " .. part.Name
     end
@@ -1168,7 +1176,66 @@ end
 
 --- Cambia el tamano del moño sin recrearlo (se aplica en el siguiente frame).
 function UCam.setHairBowScale(value)
-    UCam.BodyBow.Scale = math.clamp(tonumber(value) or 1, 0.3, 3)
+    UCam.BodyBow.Scale = math.clamp(tonumber(value) or 1, 0.2, 4)
+end
+
+--- v14.20: elige la pieza del modelo donde se ancla el moño.
+-- nil, "" o "Automático (cráneo)" vuelven al anclaje automatico.
+function UCam.setHairBowAnchor(partName)
+    local B = UCam.BodyBow
+    if partName == nil or partName == "" or partName == "Automático"
+        or partName == "Automático (cráneo)" then
+        B.AnchorPart = nil
+        B._sourceLogged = nil
+        log("moño: anclaje automatico (craneo)")
+        return true, "Moño anclado automáticamente al cráneo."
+    end
+    B.AnchorPart = tostring(partName)
+    B._sourceLogged = nil
+    log("moño: pieza de anclaje elegida = %s", B.AnchorPart)
+    return true, "Moño anclado a " .. B.AnchorPart .. "."
+end
+
+--- v14.20: ajuste fino del moño en studs, en ejes de la pieza ancla.
+-- kind = "x" (derecha +), "y" (arriba +) o "z" (adelante +).
+function UCam.setHairBowAdjust(kind, value)
+    local B = UCam.BodyBow
+    local v = math.clamp(tonumber(value) or 0, -6, 6)
+    local o = B.Offset or Vector3.new(0, 0, 0)
+    if kind == "x" then
+        B.Offset = Vector3.new(v, o.Y, o.Z)
+    elseif kind == "z" then
+        B.Offset = Vector3.new(o.X, o.Y, v)
+    else
+        B.Offset = Vector3.new(o.X, v, o.Z)
+    end
+end
+
+--- v14.20: nombres de las piezas del modelo del objetivo del moño, para
+-- el desplegable de la pestana Cuerpo (ordenados y sin raices ni repetidos).
+function UCam.bowBodyParts()
+    local B = UCam.BodyBow
+    local chosen = nil
+    if B.TargetName then
+        chosen = UCam.Players:FindFirstChild(B.TargetName)
+    end
+    local character = chosen and targetCharacter(chosen) or nil
+    if not character then
+        if UCam.refreshCharacterRefs then UCam.refreshCharacterRefs() end
+        character = UCam.character
+    end
+    local names, seen = {}, {}
+    if character then
+        for _, desc in ipairs(character:GetDescendants()) do
+            if desc:IsA("BasePart") and desc.Name ~= "HumanoidRootPart"
+                and desc.Name ~= "RootPart" and not seen[desc.Name] then
+                seen[desc.Name] = true
+                names[#names + 1] = desc.Name
+            end
+        end
+    end
+    table.sort(names)
+    return names
 end
 
 --- Pone o quita el moño rosa. @param target Player o clon (nil = tu personaje)
@@ -1303,6 +1370,12 @@ function UCam.setHairBow(enabled, target)
         if B._sourceLogged ~= source then
             B._sourceLogged = source
             log("moño anclado a %s (radio de cabeza %.2f)", source, m)
+        end
+        -- v14.20: ajuste fino en ejes de la pieza ancla. Z positivo es
+        -- adelante, por eso se invierte al pasarlo a CFrame.
+        local off = B.Offset
+        if off and off.Magnitude > 0.0001 then
+            cf = cf * CFrame.new(off.X, off.Y, -off.Z)
         end
         if B._asset then
             updateAssetBow(B._asset, cf, m, B.Scale)
