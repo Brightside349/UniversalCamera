@@ -816,7 +816,21 @@ para filmar tomas de camara.
   la pieza de la cabeza (el cráneo), sin contar el pelo alto ni las puntas,
   que antes dejaban el moño flotando encima de la cabeza.
 
-> Version estable: `v14.20`.
+### v14.21
+
+- **El moño sigue las animaciones del juego**: el moño se anclaba a
+  `Player.Character`, pero el modelo visible que se anima en varios juegos
+  vive en `Workspace.Players.<Nombre>`. Por eso el moño se quedaba quieto
+  aunque el personaje se moviera en idle, al caminar o atacar. Ahora el moño
+  usa el rig visible de `Workspace.Players` (con `Motor6D`) y, si no existe,
+  `Player.Character`. La lista de piezas también sale de ese mismo rig.
+- **Lectura en `PreRender`**: el moño lee el `CFrame` de la pieza ancla
+  después de la animación y la física, en el mismo cuadro que se dibuja.
+  Antes lo hacía en `RenderStepped`, un cuadro antes.
+- El moño descargado se oculta cuando el rig del jugador no está presente
+  (por ejemplo al cambiar de personaje) y vuelve a aparecer solo.
+
+> Version estable: `v14.21`.
 >
 > Novedades v11: pestaña 🪑 Props (spawn por ID, mover con cámara, rotar,
 > escalar, snap al suelo, colisión y persistencia), eliminación de opciones
@@ -826,7 +840,7 @@ para filmar tomas de camara.
 
 Pega el contenido de `Loader.lua` en el entorno de ejecucion. El Loader
 descarga las partes de `src/` desde GitHub raw y usa jsDelivr como fallback.
-La version publicada apunta al tag `v14.20`.
+La version publicada apunta al tag `v14.21`.
 
 Para probar una rama de desarrollo, cambia temporalmente:
 
@@ -837,7 +851,7 @@ local VERSION = "main"
 Para una ejecucion reproducible, conserva un tag:
 
 ```lua
-local VERSION = "v14.20"
+local VERSION = "v14.21"
 ```
 
 ## Interfaz (v13)

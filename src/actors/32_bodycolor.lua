@@ -84,6 +84,51 @@ local function targetCharacter(target)
     return target.Character
 end
 
+--- v14.21: un modelo sirve como rig animado si tiene Motor6D.
+local function rigWithMotors(model)
+    if not model or not model.Parent then return false end
+    for _, desc in ipairs(model:GetDescendants()) do
+        if desc:IsA("Motor6D") then return true end
+    end
+    return false
+end
+
+--- v14.21: rig visible de un jugador. En varios juegos (el del panel
+-- incluido) el modelo que se ve y se anima vive en Workspace.Players.<Nombre>
+-- y no en Player.Character. El moño se anclaba a Player.Character, que no es
+-- el modelo que se mueve, y por eso se quedaba quieto. Se prefiere el modelo
+-- de Workspace.Players con Motor6D y, si no existe, Player.Character.
+local function bowRigFor(player)
+    if not player then return nil end
+    local folder = workspace:FindFirstChild("Players")
+    if folder and folder:IsA("Folder") then
+        local byName = folder:FindFirstChild(player.Name)
+        if byName and byName:IsA("Model") and rigWithMotors(byName) then
+            return byName
+        end
+        for _, model in ipairs(folder:GetChildren()) do
+            if model:IsA("Model") and rigWithMotors(model) then
+                local owner = model:GetAttribute("Owner")
+                    or model:GetAttribute("Player")
+                    or model:GetAttribute("UserId")
+                if model.Name == player.Name or owner == player.Name
+                    or owner == player.UserId then
+                    return model
+                end
+                local humanoid = model:FindFirstChildOfClass("Humanoid")
+                if humanoid and humanoid.DisplayName ~= ""
+                    and humanoid.DisplayName == player.DisplayName then
+                    return model
+                end
+            end
+        end
+    end
+    return player.Character
+end
+UCam.bowRigFor = function(player)
+    return bowRigFor(player)
+end
+
 -- v14.10: logs de la pestaña Cuerpo. Sirven para ver cuantas partes se
 -- pintan de verdad y si el rig usa nombres R6/R15 o no (los EXE no los usan).
 local LOG = "[UCam Cuerpo]"
@@ -1090,6 +1135,7 @@ local function loadBowAsset(assetId)
         entries[#entries + 1] = {
             part = part,
             base = base,
+            transparency = part.Transparency,
             mesh = mesh,
             meshScale = mesh and mesh.Scale or nil,
         }
@@ -1122,6 +1168,21 @@ local function loadBowAsset(assetId)
     return { model = container, entries = entries, base = mainSize, factor = nil }
 end
 
+--- v14.21: oculta o muestra el moño descargado (cuando el rig aun no existe).
+local function setAssetBowVisible(asset, visible)
+    local model = asset and asset.model
+    if not (model and model.Parent) then return end
+    if asset.visible == visible then return end
+    asset.visible = visible
+    for _, entry in ipairs(asset.entries) do
+        if entry.part.Parent then
+            pcall(function()
+                entry.part.Transparency = visible and entry.transparency or 1
+            end)
+        end
+    end
+end
+
 --- Coloca el modelo del moño en el tope del craneo. El ancla cf ya viene
 -- en la superficie de la cabeza y gira con el cuerpo. El centro del moño
 -- se hunde bajo esa linea para que quede apoyado y no flotando.
@@ -1130,6 +1191,7 @@ local function updateAssetBow(asset, cf, m, userScale)
     if not (model and model.Parent) then return end
     local base = asset.base
     if not base or base.X <= 0 then return end
+    setAssetBowVisible(asset, true)
 
     -- Ancho del moño: algo mas que el ancho de la cabeza (m es el medio
     -- ancho). El slider "Tamaño del moño" multiplica este valor.
@@ -1215,11 +1277,14 @@ end
 -- el desplegable de la pestana Cuerpo (ordenados y sin raices ni repetidos).
 function UCam.bowBodyParts()
     local B = UCam.BodyBow
-    local chosen = nil
+    local character = nil
     if B.TargetName then
-        chosen = UCam.Players:FindFirstChild(B.TargetName)
+        local chosen = UCam.Players:FindFirstChild(B.TargetName)
+        if chosen then character = bowRigFor(chosen) end
     end
-    local character = chosen and targetCharacter(chosen) or nil
+    if not character then
+        character = UCam.player and bowRigFor(UCam.player) or nil
+    end
     if not character then
         if UCam.refreshCharacterRefs then UCam.refreshCharacterRefs() end
         character = UCam.character
@@ -1287,10 +1352,19 @@ function UCam.setHairBow(enabled, target)
     if chosen == UCam.player then chosen = nil end
     B._target = chosen
 
-    local character = chosen and targetCharacter(chosen) or nil
-    if not chosen then
-        UCam.refreshCharacterRefs()
-        character = UCam.character
+    local character = nil
+    if chosen then
+        if type(chosen) == "table" then
+            character = targetCharacter(chosen)
+        else
+            character = bowRigFor(chosen)
+        end
+    else
+        character = UCam.player and bowRigFor(UCam.player) or nil
+        if not character then
+            UCam.refreshCharacterRefs()
+            character = UCam.character
+        end
     end
     if not chosen and not (character and character.Parent) then
         B.Enabled = false
@@ -1350,7 +1424,14 @@ function UCam.setHairBow(enabled, target)
                 B.TargetName = nil
                 return nil
             end
-            return targetCharacter(B._target)
+            if type(B._target) == "table" then return targetCharacter(B._target) end
+            return bowRigFor(B._target)
+        end
+        -- v14.21: el rig que se ve y se anima (Workspace.Players) manda
+        -- sobre Player.Character.
+        if UCam.player then
+            local rig = bowRigFor(UCam.player)
+            if rig and rig.Parent then return rig end
         end
         UCam.refreshCharacterRefs()
         return UCam.character
@@ -1365,11 +1446,13 @@ function UCam.setHairBow(enabled, target)
         end
         if not cf then
             for _, entry in ipairs(B._parts) do entry.part.Transparency = 1 end
+            if B._asset then setAssetBowVisible(B._asset, false) end
             return
         end
         if B._sourceLogged ~= source then
             B._sourceLogged = source
-            log("moño anclado a %s (radio de cabeza %.2f)", source, m)
+            log("moño anclado a %s en %s (radio de cabeza %.2f)", source,
+                ch:GetFullName(), m)
         end
         -- v14.20: ajuste fino en ejes de la pieza ancla. Z positivo es
         -- adelante, por eso se invierte al pasarlo a CFrame.
@@ -1392,7 +1475,14 @@ function UCam.setHairBow(enabled, target)
         end
     end
 
-    B._conn = UCam.RunService.RenderStepped:Connect(update)
+    -- v14.21: PreRender corre despues de la animacion del juego (Heartbeat,
+    -- fisica y juntas), asi que el moño lee el CFrame ya movido del rig en el
+    -- mismo cuadro que se dibuja. Si el executor no lo expone, RenderStepped.
+    local rs = UCam.RunService
+    local signal = nil
+    pcall(function() signal = rs.PreRender end)
+    if not signal then signal = rs.RenderStepped end
+    B._conn = signal:Connect(function() update() end)
     if UCam.trackConnection then UCam.trackConnection(B._conn, "BodyBow:update") end
     update()
 
