@@ -51,6 +51,8 @@ local ICONS_FALLBACK = "https://cdn.jsdelivr.net/gh/Footagesus/Icons@main/lucide
 local function fetchText(url)
     local preloaded = UCam.PRELOADED and UCam.PRELOADED[url]
     if type(preloaded) == "string" and #preloaded > 0 then
+        -- v14.22: se suelta en cuanto se consume (baja el pico de memoria).
+        UCam.PRELOADED[url] = nil
         return preloaded
     end
     local ok, body = pcall(function()
@@ -228,6 +230,10 @@ end
 
 -- La libreria solo lee `_G.UCamIcons` si esta "Enabled"; si no, usa su ruta
 -- original (Main-v2 y sus seis sets). Nunca se deja un modulo a medias.
+-- v14.22: ceder el frame antes de compilar (~87 KB) separa este trabajo del
+-- modulo anterior y del que compila windui.lua (~268 KB).
+task.wait()
+if UCam._aborted then return end
 local iconModule, iconErr = buildIconModule()
 _G.UCamIcons = iconModule
 if getgenv then
@@ -297,6 +303,8 @@ local function loadOne(url)
     return lib, nil, usedLocalIcons
 end
 
+task.wait()
+if UCam._aborted then return end
 local lib, lastError
 for _, url in ipairs(buildSources()) do
     lib, lastError = loadOne(url)

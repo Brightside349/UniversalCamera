@@ -16,6 +16,10 @@
 -- ============================================================
 local UCam = _G.UCam
 
+-- Error centinela: la Fase 1 solo necesita titulo e icono, asi que CreateTab
+-- corta el builder en seco en vez de ejecutar todo su cuerpo.
+local TAB_PROBE = "__UCAM_TAB_PROBE__"
+
 function UCam.buildUI()
     local startedAt = os.clock()
 
@@ -43,12 +47,15 @@ function UCam.buildUI()
         local fn = UCam["build_" .. name]
         if type(fn) == "function" then
             local captured
-            local recorder = {
-                CreateTab = function(_, title, icon)
-                    captured = { title, icon }
-                    return UI.noopTab()
-                end,
-            }
+            -- v14.22: CreateTab captura titulo e icono y corta el builder en
+            -- seco. Antes la Fase 1 ejecutaba el cuerpo entero de las 20
+            -- pestanas y la Fase 2 lo ejecutaba otra vez: cada conexion
+            -- PlayerAdded/PlayerRemoving y cada aviso salian duplicados.
+            local recorder = {}
+            function recorder:CreateTab(title, icon)
+                captured = { title, icon }
+                error(TAB_PROBE, 0)
+            end
 
             local ok, err = pcall(fn, recorder)
 
@@ -63,7 +70,7 @@ function UCam.buildUI()
                 warn(("[UCam] Sub-builder '%s' no registrado. Carga ui/tabs/%s.lua antes de ui/90_builder.lua."):format(name, name))
             end
 
-            if not ok then
+            if not ok and tostring(err):find(TAB_PROBE, 1, true) == nil then
                 warn(("[UCam] Sub-builder '%s' falló al simularse: %s"):format(name, tostring(err)))
             end
         else
@@ -136,7 +143,9 @@ function UCam.buildUI()
             local frameStart = os.clock()
             repeat
                 UI._chunked = true
+                UI._chunkThread = co
                 local ok, err = coroutine.resume(co)
+                UI._chunkThread = nil
                 UI._chunked = false
                 if not ok then
                     warn(("[UCam] Sub-builder '%s' falló: %s"):format(name, tostring(err)))

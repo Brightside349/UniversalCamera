@@ -61,8 +61,34 @@ local function updateGamepad(dt)
         )
     end
 end
+-- v14.22: el loop de gamepad solo existe mientras el gamepad esta activo
+-- (antes corria un RenderStepped en cada frame aunque estuviera apagado).
+local gamepadConn
+local function startGamepadLoop()
+    if gamepadConn then return end
+    gamepadConn = UCam.RunService.RenderStepped:Connect(function(dt)
+        updateGamepad(dt)
+    end)
+    if UCam.trackConnection then pcall(UCam.trackConnection, gamepadConn, "v9.gamepad") end
+end
+local function stopGamepadLoop()
+    if not gamepadConn then return end
+    local conn = gamepadConn
+    gamepadConn = nil
+    if UCam.untrackConnection then
+        pcall(UCam.untrackConnection, conn)
+    else
+        pcall(function() conn:Disconnect() end)
+    end
+end
+
 function UCam.toggleGamepad(enabled)
     UCam.Gamepad.Enabled = enabled and true or false
+    if UCam.Gamepad.Enabled then
+        startGamepadLoop()
+    else
+        stopGamepadLoop()
+    end
     UCam.emit("onToggle", { name = "Gamepad", value = UCam.Gamepad.Enabled })
 end
 
@@ -183,6 +209,4 @@ function UCam.applyUISettings()
     end
 end
 
-UCam.trackConnection(UCam.RunService.RenderStepped:Connect(function(dt)
-    updateGamepad(dt)
-end), "v9.extras")
+-- El RenderStepped se conecta en toggleGamepad(true).

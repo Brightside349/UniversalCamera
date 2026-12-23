@@ -19,6 +19,10 @@ end
 -- UNLOAD: apaga modulos, restaura estado, desconecta TODO
 -- ============================================================
 function UCam.Unload()
+    UCam._unloading = true
+    if type(UCam._cancelLoader) == "function" then
+        pcall(UCam._cancelLoader)
+    end
     pcall(function()
         -- Guardar config antes de limpiar (v8). v14.18: solo si AutoSave
         -- esta activo; por defecto la sesion no deja config para la siguiente.
@@ -112,6 +116,7 @@ function UCam.Unload()
         pcall(UCam.UI.destroy)
     end
     UCam.Initialized = false
+    UCam._unloading = false
 end
 
 -- ============================================================

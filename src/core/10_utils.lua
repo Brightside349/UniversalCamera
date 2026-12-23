@@ -234,6 +234,7 @@ watchPlayerGui()
 -- v8: Esta función YA NO debe llamarse cada frame. Se llama
 -- una vez aquí y desde CharacterAdded / CharacterRemoving.
 -- ============================================================
+-- v14.22: el spawn de CharacterAdded tambien limpia las refs al empezar.
 function UCam.refreshCharacterRefs()
     UCam.character = UCam.player.Character
     if UCam.character then
@@ -248,10 +249,19 @@ UCam.refreshCharacterRefs()
 
 -- Registrar el listener central que mantiene refs actualizadas.
 -- 70_camcore ya no necesita llamar refreshCharacterRefs() en cada modo.
+-- v14.22: las dos esperas van en su propio hilo y con comprobacion de que
+-- el personaje sigue siendo el actual (antes bloqueaban hasta 10 s y podian
+-- escribir refs de un personaje viejo).
 UCam.trackConnection(UCam.player.CharacterAdded:Connect(function(char)
     UCam.character = char
-    UCam.humanoid  = char:WaitForChild("Humanoid", 5)
-    UCam.rootPart  = char:WaitForChild("HumanoidRootPart", 5)
+    task.spawn(function()
+        local humanoid = char:WaitForChild("Humanoid", 5)
+        if UCam.character ~= char then return end
+        UCam.humanoid = humanoid
+        local rootPart = char:WaitForChild("HumanoidRootPart", 5)
+        if UCam.character ~= char then return end
+        UCam.rootPart = rootPart
+    end)
 end), "CharacterAdded")
 
 UCam.trackConnection(UCam.player.CharacterRemoving:Connect(function()

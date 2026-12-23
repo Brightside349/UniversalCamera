@@ -807,6 +807,9 @@ function UCam.loadConfig()
             task.spawn(function()
                 -- Esperar a que el mundo exista antes de colocar los props
                 task.wait(2)
+                -- v14.22: no spawnear si el script se descargo o se recargo
+                -- entre medio.
+                if _G.UCam ~= UCam or UCam._aborted or UCam.Initialized == false then return end
                 UCam.spawnPropsFromData(restored)
             end)
         end
@@ -817,6 +820,7 @@ function UCam.loadConfig()
         if restored and UCam.spawnWatermarksFromData then
             task.spawn(function()
                 task.wait(2)
+                if _G.UCam ~= UCam or UCam._aborted or UCam.Initialized == false then return end
                 UCam.spawnWatermarksFromData(restored)
             end)
         end
@@ -918,6 +922,7 @@ function UCam.importConfig(base64)
         if restored and UCam.spawnPropsFromData then
             task.spawn(function()
                 task.wait(2)
+                if _G.UCam ~= UCam or UCam._aborted or UCam.Initialized == false then return end
                 UCam.spawnPropsFromData(restored)
             end)
         end
@@ -928,6 +933,7 @@ function UCam.importConfig(base64)
         if restored and UCam.spawnWatermarksFromData then
             task.spawn(function()
                 task.wait(2)
+                if _G.UCam ~= UCam or UCam._aborted or UCam.Initialized == false then return end
                 UCam.spawnWatermarksFromData(restored)
             end)
         end

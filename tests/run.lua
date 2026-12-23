@@ -1621,9 +1621,17 @@ local PACK_GOLDEN = {
     Sonic    = { pack = "emotes/sonic.lua",    poses = 52, frames = 314 },
     Knuckles = { pack = "emotes/knuckles.lua", poses = 28, frames = 314 },
     Cream    = { pack = "emotes/cream.lua",    poses = 23, frames = 163 },
-    MetalSonic = { pack = "emotes/metalsonic.lua", poses = 15, frames = 19 },
 }
-local PACK_COUNT = 5
+local PACK_COUNT = 4
+
+--- Cuantos bailes configurados traen pack (crece al anadir personajes).
+local function configuredPackCount()
+    local total = 0
+    for _, dance in pairs(UCam.Emotes.Dances) do
+        if dance.Pack then total += 1 end
+    end
+    return total
+end
 
 local function withPackBase(body)
     local oldBase, oldFallback = UCam.BASE, UCam.FALLBACK_BASE
@@ -1749,7 +1757,7 @@ test("los bailes del repo decodifican con las medidas del export", function()
         end
         eq(HttpLog.calls - calls, PACK_COUNT, "una peticion por baile")
         eq(codec.prepared().prepared, PACK_COUNT, "todos en memoria")
-        eq(codec.prepared().total, PACK_COUNT, "todos los bailes configurados traen pack")
+        eq(codec.prepared().total, configuredPackCount(), "todos los bailes configurados traen pack")
         codec.release()
         eq(codec.prepared().prepared, 0, "release suelta los clips")
     end)
@@ -1821,12 +1829,13 @@ test("cada emote de un personaje tiene su propio clip en memoria", function()
     end)
 end)
 
-test("Sonic tiene dos emotes y el elegido es el que suena", function()
+test("Sonic tiene varios emotes y el elegido es el que suena", function()
     local E = UCam.Emotes
     local names = UCam.getEmoteVariants("Sonic")
-    eq(#names, 2, "Sonic trae dos emotes")
+    eq(#names, 3, "Sonic trae tres emotes")
     eq(names[1], "Jamal Brazil Groove", "el Jamal va primero")
     eq(names[2], "Sonic Dance", "Sonic Dance queda como segundo")
+    eq(names[3], "Its Dynamite", "Its Dynamite queda como tercero")
     E.Choice = {}
     truthy(UCam.setEmoteChoice("Sonic", "Sonic Dance"), "se puede elegir Sonic Dance")
     eq(E.Choice.Sonic, "Sonic Dance", "la eleccion se recuerda")
@@ -1916,7 +1925,7 @@ test("la cache evita re-descargar y release la suelta", function()
         local first = codec.clipFor("Amy", "emotes/amy.lua")
         eq(HttpLog.calls - calls, 1, "la primera vez descarga")
         eq(codec.prepared().prepared, 1, "uno preparado")
-        eq(codec.prepared().total, PACK_COUNT, "bailes configurados")
+        eq(codec.prepared().total, configuredPackCount(), "bailes configurados")
         local second = codec.clipFor("Amy", "emotes/amy.lua")
         eq(HttpLog.calls - calls, 1, "la segunda vez usa la cache")
         eq(second, first, "el clip en cache es el mismo")

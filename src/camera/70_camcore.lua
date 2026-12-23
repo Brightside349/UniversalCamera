@@ -970,22 +970,9 @@ UCam.trackConnection(
     "PropChange:CameraType"
 )
 
-UCam.trackConnection(
-    UCam.RunService.RenderStepped:Connect(function()
-        if not (UCam.freeCamEnabled or UCam.Spectate.Active or UCam.Director.Active) then return end
-        task.defer(function()
-            if not (UCam.freeCamEnabled or UCam.Spectate.Active or UCam.Director.Active) then return end
-            pcall(function()
-                if UCam.camera.CameraType ~= Enum.CameraType.Scriptable then
-                    UCam.camera.CameraType = Enum.CameraType.Scriptable
-                end
-                if UCam.camera.CameraSubject ~= nil then UCam.camera.CameraSubject = nil end
-                if UCam.camCFrame then UCam.camera.CFrame = UCam.camCFrame end
-            end)
-        end)
-    end),
-    "RenderStepped:Enforce"
-)
+-- v14.22: se quito la tercera capa (RenderStepped + task.defer por frame).
+-- UCamEnforce (RenderPriority.Last) ya hace exactamente este trabajo cada
+-- frame; el defer solo creaba una closure y un hilo extra cada frame.
 
 -- ============================================================
 -- v7: GUARDAR / CARGAR POSICIONES DE CÁMARA (5 slots)

@@ -139,7 +139,12 @@ function Proxy:SetVisible(visible)
     self:setVisible(visible)
 end
 
+-- v14.22: mapa de proxies con keybind. Un solo InputBegan los atiende a
+-- todos (antes: una conexion InputBegan por cada tecla).
+local keyProxies = {}
+
 function Proxy:Destroy()
+    keyProxies[self] = nil
     local native = rawget(self, "_native")
     if native and type(native.Destroy) == "function" then
         pcall(function()
@@ -184,7 +189,9 @@ local function createNative(tab, method, config)
     -- v14.9: cuando ui/90_builder arma una pestaña en una corrutina, cada
     -- elemento cede el frame antes de crearse. Así un frame paga un elemento
     -- (decenas de ms) y no la pestaña entera (350-1450 ms medidos).
-    if UI._chunked then
+    -- v14.22: solo cede el hilo del builder. Si un callback o un tab dinamico
+    -- crea un control mientras tanto, no se cede fuera de contexto.
+    if UI._chunked and UI._chunkThread == coroutine.running() then
         coroutine.yield()
     end
 
@@ -242,15 +249,33 @@ end
 -- callback inicial se ejecutaba como si el usuario lo hubiera tocado (las
 -- notificaciones "Marca" al cargar salian de los toggles de esa pestana).
 -- Cada CreateX llama gate.arm() cuando createNative ya devolvio el control.
+-- v14.22: una sola cola compartida. Antes cada control creaba su propio
+-- task.spawn + Heartbeat:Wait() (~740 hilos y esperas durante la precarga).
+local pendingGates = {}
+local gateScheduled = false
+
+local function flushGates()
+    local list = pendingGates
+    pendingGates = {}
+    gateScheduled = false
+    for _, gate in ipairs(list) do
+        gate.armed = true
+    end
+end
+
 local function initialGate()
     local gate = { armed = false, _started = false }
     function gate.arm()
         if gate._started then return gate end
         gate._started = true
-        task.spawn(function()
-            UCam.RunService.Heartbeat:Wait()
-            gate.armed = true
-        end)
+        pendingGates[#pendingGates + 1] = gate
+        if not gateScheduled then
+            gateScheduled = true
+            task.spawn(function()
+                UCam.RunService.Heartbeat:Wait()
+                pcall(flushGates)
+            end)
+        end
         return gate
     end
     return gate
@@ -277,21 +302,44 @@ local function keyCodeOf(value)
     return nil
 end
 
-local function bindKey(proxy)
+local keyListener = false
+
+local function ensureKeyListener()
+    if keyListener then return end
+    keyListener = true
     local connection = UCam.UserInputService.InputBegan:Connect(function(input, gameProcessed)
         if gameProcessed then return end
-        if not proxy._key or input.KeyCode ~= proxy._key then return end
+        local code = input.KeyCode
+        if code == Enum.KeyCode.Unknown then return end
+
+        local any = false
+        for proxy in pairs(keyProxies) do
+            if proxy._key == code then
+                any = true
+                break
+            end
+        end
+        if not any then return end
         if UCam.UserInputService:GetFocusedTextBox() then return end
 
-        local callback = rawget(proxy, "_callback")
-        if type(callback) ~= "function" then return end
-        local ok, err = pcall(callback, proxy._key)
-        if not ok then
-            warn(("[UCam] Keybind '%s' falló: %s"):format(tostring(proxy._title), tostring(err)))
+        for proxy in pairs(keyProxies) do
+            if proxy._key == code then
+                local callback = rawget(proxy, "_callback")
+                if type(callback) == "function" then
+                    local ok, err = pcall(callback, proxy._key)
+                    if not ok then
+                        warn(("[UCam] Keybind '%s' falló: %s"):format(tostring(proxy._title), tostring(err)))
+                    end
+                end
+            end
         end
     end)
     table.insert(keyConnections, connection)
-    proxy._conn = connection
+end
+
+local function bindKey(proxy)
+    keyProxies[proxy] = true
+    ensureKeyListener()
 end
 
 -- ============================================================
@@ -1263,6 +1311,8 @@ function UI.destroy()
         pcall(function() connection:Disconnect() end)
     end
     keyConnections = {}
+    table.clear(keyProxies)
+    keyListener = false
 
     local lib = UCam.WindUI
     if not lib then return end

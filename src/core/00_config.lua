@@ -445,8 +445,9 @@ UCam.Emotes = {
         },
         -- Clip R15 de 0,6 s (asset 113552953347762) adaptado al rig de Metal
         -- Sonic del juego (Waist/Torso/Head, brazos Larm1..Rhand, piernas
-        -- Lleg1..Rfoot).
-        MetalSonic = { Pack = "emotes/metalsonic.lua" },
+        -- Lleg1..Rfoot). v14.22: el pack emotes/metalsonic.lua no existe en
+        -- el repo; sin Pack se usa la animacion normal por AnimationId.
+        MetalSonic = { AnimationId = "rbxassetid://113552953347762" },
     },
     _track     = nil,
     _anim      = nil,
@@ -1405,15 +1406,17 @@ UCam.DemoTakes = {
 -- del pcall (que no aborta un WaitForChild).
 local controls = nil
 pcall(function()
-    local playerScripts = UCam.player:WaitForChild("PlayerScripts")
-    local module = nil
-    local deadline = 0
-    repeat
-        module = playerScripts:FindFirstChild("PlayerModule")
-        if module then break end
+    -- v14.22: timeout en los dos Wait/Find. Antes WaitForChild("PlayerScripts")
+    -- no tenia tope y el contador sumaba 0.5 por frame (expiraba en ~10
+    -- frames, no en 5 segundos), asi que en equipos lentos no esperaba nada.
+    local playerScripts = UCam.player:WaitForChild("PlayerScripts", 5)
+    if not playerScripts then return end
+    local module = playerScripts:FindFirstChild("PlayerModule")
+    local deadline = os.clock() + 5
+    while not module and os.clock() < deadline do
         task.wait()
-        deadline = deadline + (30 / 60)
-    until deadline >= 5  -- 5 segundos de timeout
+        module = playerScripts:FindFirstChild("PlayerModule")
+    end
     if module then
         local PlayerModule = require(module)
         controls = PlayerModule:GetControls()
@@ -1487,5 +1490,4 @@ function UCam.resolveDropdownValue(options)
     return nil
 end
 
-notify("Universal Camera Pro v9 By Cocoa Feliz",
-    "Cargando partes modulares...")
+-- v14.22: se quito el notify final (texto obsoleto y sin UI todavia).

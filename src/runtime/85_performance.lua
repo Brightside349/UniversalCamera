@@ -28,6 +28,7 @@ UCam.Performance = UCam.Performance or {
     _frameTimeMax   = 0,
     _frameDeltas    = {},
     _frameTimes     = {},
+    _frameSlot      = 0,
     _lastAlertAt    = {},
 }
 
@@ -53,10 +54,13 @@ function UCam.perfFrame(dt, elapsedMs)
     P._frameCount = P._frameCount + 1
     P._frameTimeTotal = P._frameTimeTotal + (elapsedMs or 0)
     P._frameTimeMax = math.max(P._frameTimeMax, elapsedMs or 0)
-    table.insert(P._frameDeltas, dt or 0)
-    table.insert(P._frameTimes, elapsedMs or 0)
-    if #P._frameDeltas > 600 then table.remove(P._frameDeltas, 1) end
-    if #P._frameTimes > 600 then table.remove(P._frameTimes, 1) end
+    -- v14.22: buffer circular de 600 muestras. Antes hacia table.remove(1)
+    -- cada frame, que copia 599 posiciones (O(n) por frame).
+    local slot = (P._frameSlot or 0) + 1
+    if slot > 600 then slot = 1 end
+    P._frameSlot = slot
+    P._frameDeltas[slot] = dt or 0
+    P._frameTimes[slot] = elapsedMs or 0
 end
 
 function UCam.perfRecord(moduleName, ms)
@@ -135,11 +139,17 @@ end
 local function removeHooks()
     unhookFunction(UCam, "updateCamera")
     unhookFunction(UCam, "funUpdate")
-    -- Restaurar el render step "UCamRender" a la función original de updateCamera
-    -- (70_camcore lo vuelve a enlazar por su cuenta al recargar, pero en caliente
-    -- hay que restaurar la referencia que instaló el profiler).
-    UCam.RunService:UnbindFromRenderStep("UCamRender")
-    UCam.RunService:BindToRenderStep("UCamRender", Enum.RenderPriority.Camera.Value + 1, UCam.updateCamera)
+    -- Restaurar el render step "UCamRender" solo si el script sigue activo.
+    -- En Unload se quita y no se vuelve a enlazar (antes se re-bindeaba un
+    -- render step justo durante la descarga).
+    if UCam.Initialized and not UCam._unloading then
+        pcall(function()
+            UCam.RunService:UnbindFromRenderStep("UCamRender")
+            UCam.RunService:BindToRenderStep("UCamRender", Enum.RenderPriority.Camera.Value + 1, UCam.updateCamera)
+        end)
+    else
+        pcall(function() UCam.RunService:UnbindFromRenderStep("UCamRender") end)
+    end
 end
 
 -- ============================================================
@@ -155,7 +165,6 @@ function UCam.getPerfReport()
     for i, value in ipairs(P._frameTimes) do frameTimes[i] = value end
     table.sort(frameTimes)
     local p95 = frameTimes[math.max(1, math.ceil(#frameTimes * 0.95))] or 0
-    if P._frames == 0 then return "Sin datos todavía (activa el monitor)." end
 
     local parts = {}
     parts[#parts+1] = ("Frames reales: %d | muestras de módulos: %d"):format(P._frameCount, P._samples)
@@ -199,6 +208,7 @@ function UCam.resetPerfTracker()
     UCam.Performance._frameTimeMax = 0
     UCam.Performance._frameDeltas = {}
     UCam.Performance._frameTimes = {}
+    UCam.Performance._frameSlot = 0
 end
 
 -- ============================================================
@@ -214,6 +224,7 @@ function UCam.startPerfMonitor()
     P._frameTimeMax  = 0
     P._frameDeltas   = {}
     P._frameTimes    = {}
+    P._frameSlot     = 0
     P._accum         = {}
     P._lastReportAt  = tick()
 

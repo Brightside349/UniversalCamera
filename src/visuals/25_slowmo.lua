@@ -100,8 +100,18 @@ local function restoreAll()
     S._applied = 0
 end
 
+-- v14.22: el barrido de todo el mapa se hace la primera vez que se activa
+-- (antes corria al terminar la carga, aunque la camara lenta estuviera OFF).
+local swept = false
+local sweeping = false
+local sweepAnimators
+
 local function apply()
     if not S.Enabled then return end
+    if S.Scope ~= S.Scopes[2] and not swept then
+        sweepAnimators()
+        return
+    end
 
     local scale = math.clamp(tonumber(S.Scale) or 0.5, 0.1, 1)
     local count = 0
@@ -205,20 +215,29 @@ UCam.trackConnection(
     "SlowMotion:PreRender"
 )
 
--- El barrido inicial se difiere para no sumar trabajo al arranque.
--- v14.8: ademas espera a que el Loader termine de repartir los modulos. El
--- Loader ejecuta una parte por tanda y cede el frame, asi que un
--- task.defer caia en mitad de la carga y metia un GetDescendants() de todo
--- el mapa en uno de esos frames (justo los que se acaban de aligerar). Con
--- la carga terminada el barrido corre en un frame tranquilo.
-task.spawn(function()
-    while UCam._loading do
-        task.wait()
-    end
-    task.wait()
-    pcall(function()
-        for _, desc in ipairs(workspace:GetDescendants()) do
-            addAnimator(desc)
+-- v14.22: barrido perezoso y por lotes. Se lanza al activar la camara lenta
+-- y cede cada 400 instancias, asi no congela un frame en mapas grandes.
+sweepAnimators = function()
+    if swept or sweeping then return end
+    sweeping = true
+    task.spawn(function()
+        local ok, list = pcall(function()
+            return workspace:GetDescendants()
+        end)
+        if ok and type(list) == "table" then
+            for index, desc in ipairs(list) do
+                addAnimator(desc)
+                if index % 400 == 0 then
+                    task.wait()
+                    if not S.Enabled then
+                        sweeping = false
+                        return
+                    end
+                end
+            end
         end
+        swept = true
+        sweeping = false
+        if S.Enabled then apply() end
     end)
-end)
+end

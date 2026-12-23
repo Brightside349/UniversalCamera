@@ -1,5 +1,5 @@
 -- ============================================================
--- Universal Camera PRO v14.21 · Loader
+-- Universal Camera PRO v14.22 · Loader
 -- El unico script que se pega en el juego.
 -- Descarga las partes desde GitHub raw y las ejecuta en orden.
 --
@@ -30,7 +30,7 @@
 --   y se puede repetir a mano con: UCam._profiler.report()
 -- ============================================================
 
-local VERSION = "v14.21"
+local VERSION = "v14.22"
 local TAG = VERSION
 local REF = TAG
 
@@ -151,8 +151,9 @@ local function startMonitor()
     end)
 end
 
+local loaderCancelled = false
 local function report()
-    if profile.reported then
+    if profile.reported or loaderCancelled then
         return
     end
     profile.reported = true
@@ -212,7 +213,7 @@ end
 -- de descargar todo se comprueba un archivo conocido y, si el tag no existe,
 -- se cae a main: la version de desarrollo siempre esta disponible.
 local PROBE = "core/00_config.lua"
-local function reachable(url)
+local function probeBody(url)
     for _ = 1, 2 do
         local ok, body = pcall(function()
             return game:HttpGet(url)
@@ -220,20 +221,34 @@ local function reachable(url)
         -- Un 404 de raw devuelve un cuerpo corto ("404: Not Found"), asi que
         -- no basta con que la peticion no lance error.
         if ok and type(body) == "string" and #body > 1000 and body:find("UCam", 1, true) then
-            return true
+            return body
         end
         task.wait(0.2)
     end
-    return false
+    return nil
 end
 
 setPhase("sonda")
-if not reachable(BASE .. PROBE) and not reachable(FALLBACK_BASE .. PROBE) then
+-- v14.22: la sonda devuelve el cuerpo para reutilizarlo (core/00_config.lua
+-- es el modulo propio mas grande: 60 KB que antes se bajaban dos veces) y
+-- recuerda si jsDelivr fue el espejo que respondio, para priorizarlo despues.
+local probeSource = probeBody(BASE .. PROBE)
+local preferFallback = false
+if not probeSource then
+    probeSource = probeBody(FALLBACK_BASE .. PROBE)
+    preferFallback = probeSource ~= nil
+end
+if not probeSource then
     warn(("[UCam] El tag %s no esta publicado; se carga main."):format(TAG))
     REF = "main"
     VERSION = REF
     BASE = baseFor(REF)
     FALLBACK_BASE = fallbackFor(REF)
+    probeSource = probeBody(BASE .. PROBE)
+    if not probeSource then
+        probeSource = probeBody(FALLBACK_BASE .. PROBE)
+        preferFallback = probeSource ~= nil
+    end
 end
 
 profile.probeMs = (os.clock() - profile.t0) * 1000
@@ -248,8 +263,53 @@ if _G.UCam and type(_G.UCam.Unload) == "function" then
     end
 end
 
+-- Si habia una carga anterior a medias, se cancela: su monitor, su aviso de
+-- progreso y sus workers se detienen antes de empezar esta.
+if type(_G._UCamLoaderCancel) == "function" then
+    pcall(_G._UCamLoaderCancel)
+end
+
+local progress
+local sessionToken = {}
+local function cancelled()
+    return loaderCancelled or _G._UCamLoaderToken ~= sessionToken
+end
+
 local UCam = {}
 _G.UCam = UCam
+_G._UCamLoaderToken = sessionToken
+
+-- Cancela solo esta instancia del Loader (nunca una carga posterior).
+local function cancelSelf()
+    loaderCancelled = true
+    if _G._UCamLoaderToken == sessionToken then
+        _G._UCamLoaderToken = nil
+    end
+    if monitorConn then
+        pcall(function() monitorConn:Disconnect() end)
+        monitorConn = nil
+    end
+    if progress then
+        pcall(progress.destroy)
+        progress = nil
+    end
+end
+UCam._cancelLoader = cancelSelf
+_G._UCamLoaderCancel = cancelSelf
+
+-- v14.22: Unload minimo de emergencia. Si la carga se corta antes de
+-- core/90_init.lua, el usuario igual puede descargar lo que ya se monto.
+-- 90_init lo reemplaza por el Unload completo.
+UCam._aborted = false
+function UCam.Unload()
+    UCam._aborted = true
+    UCam._loading = false
+    pcall(cancelSelf)
+    pcall(function()
+        if UCam.cleanupConnections then UCam.cleanupConnections() end
+        if UCam.cleanupInstances then UCam.cleanupInstances() end
+    end)
+end
 
 -- Informe: UCam._profiler.report() lo imprime a mano cuando se quiera.
 UCam._profiler = profile
@@ -394,8 +454,19 @@ end
 local sources = {}
 local jobs = {}
 
+-- Reutiliza el cuerpo de la sonda y prioriza el espejo que respondio.
+if probeSource then
+    sources[PROBE] = probeSource
+end
+if preferFallback then
+    BASE, FALLBACK_BASE = FALLBACK_BASE, BASE
+    UCam.BASE, UCam.FALLBACK_BASE = BASE, FALLBACK_BASE
+end
+
 for _, part in ipairs(ORDER) do
-    jobs[#jobs + 1] = { name = part, urls = { BASE .. part, FALLBACK_BASE .. part } }
+    if part ~= PROBE or not probeSource then
+        jobs[#jobs + 1] = { name = part, urls = { BASE .. part, FALLBACK_BASE .. part } }
+    end
 end
 
 -- Lo que los modulos pedirian por su cuenta en pleno frame de carga:
@@ -422,7 +493,9 @@ local function fetchJob(job)
     local started = os.clock()
     local tries = 0
     for attempt = 1, MAX_RETRIES do
+        if cancelled() or UCam._aborted then return nil end
         for _, url in ipairs(job.urls) do
+            if cancelled() or UCam._aborted then return nil end
             tries = tries + 1
             local ok, body = pcall(function()
                 return game:HttpGet(url)
@@ -441,6 +514,7 @@ local function fetchJob(job)
             end
         end
         if attempt < MAX_RETRIES then
+            if cancelled() or UCam._aborted then return nil end
             task.wait(0.4 * attempt)
         end
     end
@@ -452,11 +526,11 @@ local function fetchJob(job)
     return nil
 end
 
-local progress = createProgress()
+progress = createProgress()
 local stats = { claimed = 0, done = 0, total = #jobs }
 
 local function runWorker()
-    while true do
+    while not cancelled() and not UCam._aborted do
         local index = stats.claimed + 1
         stats.claimed = index
         local job = jobs[index]
@@ -476,7 +550,7 @@ local function runWorker()
         end)
 
         stats.done = stats.done + 1
-        if progress then
+        if progress and not cancelled() then
             progress.setText(("Universal Camera · descargando %d/%d"):format(stats.done, stats.total))
         end
     end
@@ -488,10 +562,13 @@ for _ = 1, math.min(DOWNLOAD_WORKERS, #jobs) do
 end
 
 local deadline = os.clock() + DOWNLOAD_TIMEOUT
-while stats.done < stats.total and os.clock() < deadline do
-    task.wait(0.1)
+while stats.done < stats.total and os.clock() < deadline
+    and not cancelled() and not UCam._aborted do
+    -- v14.22: task.wait() en vez de task.wait(0.1): quita hasta 100 ms de
+    -- espera muerta al terminar la ultima descarga.
+    task.wait()
 end
-if stats.done < stats.total then
+if stats.done < stats.total and not cancelled() and not UCam._aborted then
     warn(("[UCam] Descarga incompleta (%d/%d). Se sigue con lo que llego."):format(stats.done, stats.total))
 end
 profile.tDlEnd = os.clock()
@@ -524,10 +601,10 @@ local function execPart(name)
     end
 
     local t1 = os.clock()
-    local ok, runErr = pcall(function()
-        setfenv(fn, getfenv())
-        fn()
-    end)
+    -- v14.22: sin setfenv(fn, getfenv()). En Luau eso desactiva las
+    -- optimizaciones del compilador (fast-calls de math/table, caching de
+    -- globales) en los 55 modulos; loadstring ya hereda el entorno global.
+    local ok, runErr = pcall(fn)
     local runMs = (os.clock() - t1) * 1000
     profile.run[#profile.run + 1] = { name = name, ms = runMs }
     profile.runMs = profile.runMs + runMs
@@ -548,9 +625,14 @@ local slowParts = {}
 local consecutiveFailures = 0
 local frameSpent = 0
 local startedAt = os.clock()
+local aborted = false
 
 profile.partTotal = #ORDER
 for index, part in ipairs(ORDER) do
+    if cancelled() or UCam._aborted then
+        aborted = true
+        break
+    end
     if progress then
         progress.setText(("Universal Camera · cargando %d/%d · %s"):format(index, #ORDER, part))
     end
@@ -585,6 +667,7 @@ UCam._loading = false
 profile.tExecEnd = os.clock()
 if progress then
     progress.destroy()
+    progress = nil
 end
 
 local elapsed = os.clock() - startedAt
@@ -593,7 +676,9 @@ if UCam.PRELOADED then
     table.clear(UCam.PRELOADED)
 end
 
-if #failedList == 0 then
+if aborted or cancelled() then
+    warn("[UCam] Carga cancelada antes de terminar.")
+elseif #failedList == 0 then
     print(("[UCam] Universal Camera Pro %s cargado OK (%d partes en %.1f s). Camara libre, props con animador, clones, estudio, camara lenta y skins."):format(
         VERSION, loaded, elapsed
     ))
@@ -612,7 +697,10 @@ end
 -- suelen salir los barridos y la UI diferida) y luego lo imprime. No bloquea:
 -- corre aparte, asi que si el cliente tarda en dibujar no alarga la carga.
 setPhase("post-carga")
-task.delay(MONITOR_AFTER, function()
-    pcall(report)
-end)
-print(("[UCam][PERF] midiendo %d s mas; el informe sale al terminar (o ya: UCam._profiler.report())."):format(MONITOR_AFTER))
+if not aborted and not cancelled() then
+    task.delay(MONITOR_AFTER, function()
+        if cancelled() or UCam._aborted then return end
+        pcall(report)
+    end)
+    print(("[UCam][PERF] midiendo %d s mas; el informe sale al terminar (o ya: UCam._profiler.report())."):format(MONITOR_AFTER))
+end
