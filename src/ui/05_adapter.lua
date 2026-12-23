@@ -113,6 +113,11 @@ function Proxy:Refresh(value)
     -- seleccion solo elegia la primera y dejaba la lista vieja.
     local native = rawget(self, "_native")
     if type(value) == "table" and native and type(native.Refresh) == "function" then
+        -- Si el dropdown era lazy y se refresca por codigo antes de abrirlo,
+        -- marcarlo como ya armado para que MouseEnter no pise la lista nueva.
+        if type(rawget(self, "_markRowsBuilt")) == "function" then
+            self._markRowsBuilt()
+        end
         -- Cubre las dos formas de la libreria: Refresh(options) y
         -- Values = options + Refresh().
         native.Values = value
@@ -486,7 +491,9 @@ function TabProxy:CreateDropdown(spec)
     -- crea solo la opcion actual y las demas filas se arman la primera vez que
     -- el usuario pasa el mouse por arriba o hace clic, que es cuando hacen
     -- falta. La lista chica no cambia.
-    local LAZY_AFTER = 10
+    -- v14.24: bajar de 10 a 2 para evitar los picos de 61-139 ms en
+    -- bodycolor/estudio/clones al crear dropdowns de 3-10 opciones.
+    local LAZY_AFTER = 2
     local lazy = #values > LAZY_AFTER
     local initialList
     if lazy then
@@ -521,8 +528,12 @@ function TabProxy:CreateDropdown(spec)
     if not native then return nil end
     gate.arm()
 
+    local markRowsBuilt
     if lazy then
         local built = false
+        markRowsBuilt = function()
+            built = true
+        end
         local function buildRows()
             if built then return end
             built = true
@@ -561,6 +572,9 @@ function TabProxy:CreateDropdown(spec)
             pcall(function() native:Select(target) end)
         end
     end)
+    if markRowsBuilt then
+        proxy._markRowsBuilt = markRowsBuilt
+    end
     return proxy
 end
 
@@ -1005,12 +1019,32 @@ function UI.setBackground(enabled, opacityPercent, assetId)
         or UI.normalizeBackgroundId(UCam.UISettings and UCam.UISettings.BackgroundId)
         or BACKGROUND_ID
 
-    UI.background.id = id
+    -- v14.24: si ya existe el PNG local cacheado (p. ej. background_8741056068.png),
+    -- se usa directo y se evita el fallo de PreloadAsync + espera de 2-6 s.
+    local resolvedId = id
+    local usedLocalCache = false
+    if enabled and id:match("^rbxassetid://") and isfile and getcustomasset then
+        local numeric = id:match("(%d+)")
+        if numeric then
+            local path = "UniversalCameraPro/background_" .. numeric .. ".png"
+            local exists = false
+            pcall(function() exists = isfile(path) end)
+            if exists then
+                local ok, asset = pcall(getcustomasset, path)
+                if ok and type(asset) == "string" and asset ~= "" then
+                    resolvedId = asset
+                    usedLocalCache = true
+                end
+            end
+        end
+    end
+
+    UI.background.id = resolvedId
     UI.background.transparency = 1 - (opacity / 100)
 
     pcall(function()
         if type(window.SetBackgroundImage) == "function" then
-            window:SetBackgroundImage(enabled and id or "")
+            window:SetBackgroundImage(enabled and resolvedId or "")
         end
         if type(window.SetBackgroundImageTransparency) == "function" then
             window:SetBackgroundImageTransparency(1 - (opacity / 100))
@@ -1036,7 +1070,7 @@ function UI.setBackground(enabled, opacityPercent, assetId)
             corner.Parent = overlay
             overlay.Parent = background
         end
-        overlay.Image = enabled and id or ""
+        overlay.Image = enabled and resolvedId or ""
         overlay.ImageTransparency = 1 - (opacity / 100)
         overlay.Visible = enabled == true
     end)
@@ -1047,7 +1081,7 @@ function UI.setBackground(enabled, opacityPercent, assetId)
     -- blanco), se cambia a su miniatura, que si resuelve el ID.
     UI._bgToken = (UI._bgToken or 0) + 1
     local token = UI._bgToken
-    if enabled and overlay and id:match("^rbxassetid://") then
+    if enabled and overlay and not usedLocalCache and id:match("^rbxassetid://") then
         task.delay(2, function()
             if token ~= UI._bgToken or not overlay.Parent then
                 return
@@ -1082,8 +1116,8 @@ function UI.setBackground(enabled, opacityPercent, assetId)
     end
 
     -- Avisa si el asset no se puede ni descargar: es la diferencia entre "no se
-    -- ve" y "no carga".
-    if enabled and overlay and UI._preloadedId ~= id then
+    -- ve" y "no carga". Con cache local ya esta listo en disco.
+    if enabled and overlay and not usedLocalCache and UI._preloadedId ~= id then
         UI._preloadedId = id
         task.spawn(function()
             pcall(function()
