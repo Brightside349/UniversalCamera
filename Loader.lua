@@ -1,5 +1,5 @@
 -- ============================================================
--- Universal Camera PRO v14.22 · Loader
+-- Universal Camera PRO v14.23 · Loader
 -- El unico script que se pega en el juego.
 -- Descarga las partes desde GitHub raw y las ejecuta en orden.
 --
@@ -30,7 +30,7 @@
 --   y se puede repetir a mano con: UCam._profiler.report()
 -- ============================================================
 
-local VERSION = "v14.22"
+local VERSION = "v14.23"
 local TAG = VERSION
 local REF = TAG
 
