@@ -217,13 +217,14 @@ end
 local Enum = {
     HumanoidDisplayDistanceType = enumGroup("HumanoidDisplayDistanceType", { "Viewer", "Subject", "None" }),
     HumanoidHealthDisplayType = enumGroup("HumanoidHealthDisplayType", { "DisplayWhenDamaged", "AlwaysOn", "AlwaysOff" }),
-    HumanoidStateType = enumGroup("HumanoidStateType", { "Physics", "Running", "Jumping", "Freefall" }),
+    HumanoidStateType = enumGroup("HumanoidStateType", { "Physics", "Running", "Climbing", "Swimming", "Jumping", "Freefall", "Ragdoll", "GettingUp" }),
+    HumanoidRigType = enumGroup("HumanoidRigType", { "R6", "R15" }),
     CameraType = enumGroup("CameraType", { "Custom", "Scriptable", "Fixed", "Attach", "Watch", "Track", "Follow" }),
-    BulkMoveMode = enumGroup("BulkMoveMode", { "FireCFrameChanged", "DontFireCFrameChanged" }),
+    BulkMoveMode = enumGroup("BulkMoveMode", { "FireAllEvents", "FireCFrameChanged" }),
     Material = enumGroup("Material", { "Plastic", "Neon", "Metal", "Glass", "Wood", "Slate", "Marble", "Granite", "Ice", "ForceField", "SmoothPlastic" }),
     PartType = enumGroup("PartType", { "Ball", "Block", "Cylinder", "Wedge", "CornerWedge" }),
     RaycastFilterType = enumGroup("RaycastFilterType", { "Exclude", "Include" }),
-    UserInputType = enumGroup("UserInputType", { "MouseButton1", "MouseButton2", "MouseWheel", "Touch" }),
+    UserInputType = enumGroup("UserInputType", { "MouseButton1", "MouseButton2", "MouseMovement", "MouseWheel", "Touch" }),
     KeyCode = enumGroup("KeyCode", { "Unknown", "Delete", "Escape", "F", "P", "W", "A", "S", "D", "Space", "LeftControl", "LeftShift" }),
     Font = enumGroup("Font", { "SourceSans", "SourceSansBold" }),
     CoreGuiType = enumGroup("CoreGuiType", { "Backpack", "Chat", "PlayerList", "Health", "All" }),
@@ -1164,6 +1165,7 @@ local LOAD_ORDER = {
     "demo/98_takes.lua",
     "emotes/00_codec.lua",
     "emotes/01_driver.lua",
+    "actors/36_clones.lua",
     "actors/37_emotes.lua",
 }
 
@@ -3478,6 +3480,187 @@ test("no restaura la configuracion de una sesion anterior", function()
     UCam.BodyColor.Presets = savedPresets
     delfile(path)
     eq(isfile(path), false, "archivo de prueba borrado")
+end)
+
+-- ============================================================
+-- v14.25: CLONES (60 Hz, velocidad real 1.0x, mover congelados, BulkMoveTo)
+-- ============================================================
+print("\n== Clones locales ==")
+
+local function makeCloneRig(name, meshPrefix)
+    local model = newInstance("Model")
+    model.Name = name
+    local root = newInstance("Part")
+    root.Name = "HumanoidRootPart"
+    root.Size = Vector3.new(2, 2, 1)
+    root.CFrame = CFrame.new(0, 3, 0)
+    root.Transparency = 1
+    root.Parent = model
+    local torso = newInstance("MeshPart")
+    torso.Name = "Torso"
+    torso.MeshId = meshPrefix .. "_torso"
+    torso.Size = Vector3.new(2, 2, 1)
+    torso.CFrame = CFrame.new(0, 3, 0)
+    torso.Parent = model
+    local arm = newInstance("MeshPart")
+    arm.Name = "LeftArm"
+    arm.MeshId = meshPrefix .. "_arm"
+    arm.Size = Vector3.new(1, 2, 1)
+    arm.CFrame = CFrame.new(-1.5, 3, 0)
+    arm.Parent = model
+    local scriptInst = newInstance("LocalScript")
+    scriptInst.Name = "Animate"
+    scriptInst.Parent = model
+    local hum = newInstance("Humanoid")
+    hum.RigType = Enum.HumanoidRigType.R15
+    hum.HipHeight = 2
+    hum.EvaluateStateMachine = true
+    hum.Parent = model
+    local anim = newInstance("Animator")
+    anim.Parent = hum
+    model.Parent = workspace
+    return model, root, torso, arm, hum
+end
+
+test("clones usan 60 Hz por defecto y apagan EvaluateStateMachine correctamente", function()
+    eq(UCam.Clones.UpdateHz, 60, "UpdateHz por defecto en 60 Hz")
+
+    local char, _, _, _, _ = makeCloneRig("SonicTest", "rbxassetid://sonic")
+    local origChar = UCam.player.Character
+    UCam.player.Character = char
+
+    local placed = UCam.spawnClones({ player = UCam.player, count = 2, cf = CFrame.new(10, 3, 0), silent = true })
+    eq(placed, 2, "clona 2 instancias usando plantilla limpia")
+    eq(#UCam.Clones.Items, 2, "2 clones registrados")
+
+    local c1, c2 = UCam.Clones.Items[1], UCam.Clones.Items[2]
+    eq(#c1.pairs, 3, "empareja las 3 BaseParts en O(N)")
+    eq(#c2.pairs, 3, "el segundo clon copiado desde plantilla tambien empareja 3 partes")
+
+    local hum1 = c1.model:FindFirstChildOfClass("Humanoid")
+    eq(hum1.EvaluateStateMachine, false, "EvaluateStateMachine se apaga (sin error por Enabled)")
+    eq(c1.model:FindFirstChild("Animate"), nil, "LocalScript eliminado")
+    eq(hum1:FindFirstChildOfClass("Animator"), nil, "Animator eliminado")
+
+    UCam.clearClones(true)
+    UCam.player.Character = origChar
+    char:Destroy()
+end)
+
+test("BulkMoveTo usa Enum.BulkMoveMode.FireCFrameChanged valido", function()
+    local seenMode = nil
+    local seenCount = 0
+    local origBulk = workspace.BulkMoveTo
+    workspace.BulkMoveTo = function(_, parts, cfs, mode)
+        seenMode = mode
+        seenCount = #parts
+        for i = 1, #parts do
+            parts[i].CFrame = cfs[i]
+        end
+    end
+
+    local char, _, _, arm = makeCloneRig("SonicBulk", "rbxassetid://sonic_b")
+    local origChar = UCam.player.Character
+    UCam.player.Character = char
+    UCam.Clones._bulkSupported = nil
+
+    UCam.spawnClones({ player = UCam.player, count = 1, cf = CFrame.new(5, 3, 0), silent = true })
+    arm.CFrame = CFrame.new(-1.5, 4, 0)
+    RunService.RenderStepped:Fire(1 / 60)
+
+    eq(seenMode, Enum.BulkMoveMode.FireCFrameChanged, "usa FireCFrameChanged")
+    truthy(seenCount >= 1, "mueve partes en lote")
+    eq(UCam.Clones._bulkSupported, true, "BulkMoveTo queda activo")
+
+    UCam.clearClones(true)
+    workspace.BulkMoveTo = origBulk
+    UCam.player.Character = origChar
+    char:Destroy()
+end)
+
+test("clon congelado al cambiar Sonic->Amy mantiene pose a 1.0x y se puede mover", function()
+    local sonicChar, sonicRoot, _, sonicArm = makeCloneRig("SonicEmote", "rbxassetid://sonic_e")
+    local origChar = UCam.player.Character
+    UCam.player.Character = sonicChar
+    UCam.Clones.KeepDesign = true
+    UCam.Clones.KeepOldModel = true
+    UCam.Clones.Mode = "Fijar en el sitio"
+    UCam.Clones.UpdateHz = 60
+    UCam.Clones._accum = 0
+
+    local placed = UCam.spawnClones({ player = UCam.player, count = 1, cf = CFrame.new(20, 3, 0), silent = true })
+    eq(placed, 1, "clon creado")
+    local clone = UCam.Clones.Items[1]
+
+    -- Simulamos un emote con poses espaciadas en espacio local del root
+    -- (y=0, y=2, y=4) con timestamps controlados (t=0.0, 0.5, 1.0).
+    local basePose0 = CFrame.new(-1.5, 0, 0)
+    local basePose1 = CFrame.new(-1.5, 2, 0)
+    local basePose2 = CFrame.new(-1.5, 4, 0)
+    clone.poseBuffer = {
+        { t = 0.0, cfs = { CFrame.new(0, 0, 0), CFrame.new(0, 0, 0), basePose0 } },
+        { t = 0.5, cfs = { CFrame.new(0, 0, 0), CFrame.new(0, 0, 0), basePose1 } },
+        { t = 1.0, cfs = { CFrame.new(0, 0, 0), CFrame.new(0, 0, 0), basePose2 } },
+    }
+    clone.poseHead = 3
+    clone.poseCount = 3
+
+    -- Cambiamos el jugador a Amy (mallas distintas) -> el clon de Sonic se congela.
+    local amyChar = makeCloneRig("AmyNew", "rbxassetid://amy_new")
+    UCam.player.Character = amyChar
+    RunService.RenderStepped:Fire(1 / 60)
+
+    eq(clone.frozen, true, "clon de Sonic queda congelado al cambiar a Amy")
+    eq(clone.model:FindFirstChild("Torso").MeshId, "rbxassetid://sonic_e_torso", "conserva el modelo de Sonic")
+    local savedDuration = clone.emoteDuration
+    truthy(savedDuration and savedDuration > 1.0, "guarda la duracion real del emote")
+
+    -- rebuildClonesFor no debe recongelar ni reiniciar la secuencia.
+    clone.emoteTime = 0.25
+    UCam.rebuildClonesFor(UCam.player, false)
+    near(clone.emoteTime, 0.25, 1e-6, "rebuildClonesFor no resetea un clon ya congelado")
+
+    -- Comprobamos que avanzar dt = 0.25 s siempre deja la pose en t = 0.50
+    -- sin importar si se avanza en 15 pasos de 60 Hz o en 5 pasos de 20 Hz.
+    local cloneArm = clone.model:FindFirstChild("LeftArm")
+    clone.emoteTime = 0.0
+    clone.emoteCursor = 1
+    for _ = 1, 15 do
+        RunService.RenderStepped:Fire(1 / 60)
+    end
+    local yAt60 = cloneArm.CFrame.Y
+
+    clone.emoteTime = 0.0
+    clone.emoteCursor = 1
+    UCam.Clones.UpdateHz = 20
+    UCam.Clones._accum = 0
+    for _ = 1, 5 do
+        RunService.RenderStepped:Fire(1 / 20)
+    end
+    local yAt20 = cloneArm.CFrame.Y
+    near(yAt60, yAt20, 0.05, "misma velocidad real 1.0x a 60 Hz y 20 Hz")
+    near(yAt60, 4.0, 0.15, "pose interpolada en t=0.25s entre y=3 y y=5")
+
+    -- Mover, rotar y ajustar altura en un clon congelado deben surtir efecto
+    -- inmediato y persistir en el siguiente frame (no volver al sitio viejo).
+    UCam.selectClone(1)
+    UCam.Clones.SnapToGround = false
+    UCam.nudgeSelectedCloneY(2.5)
+    near(clone.anchorCF.Y, 5.5, 1e-5, "nudgeSelectedCloneY mueve el ancla del clon congelado")
+    RunService.RenderStepped:Fire(1 / 20)
+    truthy(cloneArm.CFrame.Y > 6.0, "el frame siguiente respeta el nuevo ancla sin regresarlo")
+
+    local beforeRot = clone.anchorCF.LookVector.X
+    UCam.rotateSelectedClone(90)
+    truthy(math.abs(clone.anchorCF.LookVector.X - beforeRot) > 0.5, "rotateSelectedClone gira el clon congelado")
+
+    UCam.Clones.UpdateHz = 60
+    UCam.clearClones(true)
+    UCam.player.Character = origChar
+    sonicChar:Destroy()
+    amyChar:Destroy()
+    sonicRoot:Destroy()
+    sonicArm:Destroy()
 end)
 
 -- ============================================================

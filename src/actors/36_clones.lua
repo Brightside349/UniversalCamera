@@ -37,10 +37,14 @@ local LAYOUT_GRID = "Cuadricula"
 local LAYOUT_ROW  = "Fila"
 local LAYOUT_RING = "Circulo"
 
--- v14.15: el clon guarda sus ultimas poses para poder seguir el emote cuando
--- el jugador cambia de modelo y el original desaparece. 120 poses a 30 Hz
--- son 4 segundos de emote.
-local POSE_SAMPLES = 120
+-- v14.15 / v14.25: el clon guarda sus poses en espacio local con marca de
+-- tiempo real (os.clock) para reproducir el emote completo a 1.0x sin importar
+-- UpdateHz, los FPS ni el LOD por distancia. Hasta 20 s / 1200 poses a 60 Hz,
+-- con asignacion lazy para no gastar memoria innecesaria.
+local MAX_POSE_SAMPLES  = 1200
+local MAX_POSE_DURATION = 20
+local MIN_RECORD_DT     = 1 / 60
+local DEFAULT_UPDATE_HZ = 60
 
 -- ============================================================
 -- HELPERS INTERNOS
@@ -69,53 +73,195 @@ local function log(fmt, ...)
     print(LOG .. " " .. string.format(fmt, ...))
 end
 
---- Ruta relativa de una instancia dentro del personaje ("Hat/Handle").
--- Empareja original y clon aunque haya varias piezas con el mismo nombre.
-local function relativePath(model, inst)
-    local names = {}
-    local node = inst
-    while node and node ~= model do
-        table.insert(names, 1, node.Name)
-        node = node.Parent
+--- Recolecta BaseParts y su ruta relativa en un solo recorrido DFS (O(N)).
+local function collectPartsWithPath(model)
+    local byPath = {}
+    local list = {}
+    local function walk(node, prefix)
+        for _, child in ipairs(node:GetChildren()) do
+            local path = prefix == "" and child.Name or (prefix .. "/" .. child.Name)
+            if child:IsA("BasePart") then
+                list[#list + 1] = { part = child, path = path }
+                if byPath[path] == nil then
+                    byPath[path] = child
+                end
+            end
+            walk(child, path)
+        end
     end
-    return table.concat(names, "/")
+    walk(model, "")
+    return list, byPath
 end
 
---- Empareja cada BasePart del original con su equivalente en el clon.
--- v12.6: indices por cubo en vez de table.remove(1), que era O(n) por
--- parte y se notaba al clonar 30 personajes de golpe.
-local function buildPartPairs(char, clone)
-    local buckets = {}
-    for _, desc in ipairs(clone:GetDescendants()) do
-        if desc:IsA("BasePart") then
-            local key = relativePath(clone, desc)
-            local bucket = buckets[key]
-            if bucket then
-                bucket[#bucket + 1] = desc
-            else
-                buckets[key] = { desc }
+--- Empareja en O(N) las partes de `origRoot` y `cloneRoot` sin generar strings
+-- de ruta. Tambien prepara cada BasePart, aplica transparencia guardada,
+-- detecta Humanoid/HumanoidRootPart y junta scripts/animators a eliminar.
+local function prepareAndPairClone(origRoot, cloneRoot, hiddenSaved, configurePart)
+    local pairs_ = {}
+    local doomed = {}
+    local humanoid = nil
+    local rootPart = nil
+
+    local function processMatch(origNode, cloneNode)
+        if cloneNode:IsA("BasePart") then
+            if configurePart then
+                cloneNode.Anchored = true
+                cloneNode.CanCollide = false
+                cloneNode.CanQuery = false
+                cloneNode.CanTouch = false
+                cloneNode.Massless = true
+                cloneNode.CastShadow = (C.CastShadows ~= false)
             end
+            if hiddenSaved and origNode then
+                local value = hiddenSaved[origNode]
+                cloneNode.Transparency = (value ~= nil) and value or origNode.Transparency
+            end
+            if origNode and origNode:IsA("BasePart") then
+                pairs_[#pairs_ + 1] = { orig = origNode, clone = cloneNode }
+            end
+            if not rootPart and cloneNode.Name == "HumanoidRootPart" and cloneNode.Parent == cloneRoot then
+                rootPart = cloneNode
+            end
+        elseif hiddenSaved and origNode and cloneNode:IsA("Decal") then
+            local value = hiddenSaved[origNode]
+            cloneNode.Transparency = (value ~= nil) and value or origNode.Transparency
+        elseif configurePart and (cloneNode:IsA("Script") or cloneNode:IsA("LocalScript")) then
+            doomed[#doomed + 1] = cloneNode
+        elseif not humanoid and cloneNode:IsA("Humanoid") and cloneNode.Parent == cloneRoot then
+            humanoid = cloneNode
         end
     end
 
-    local cursor = {}
-    local pairs_ = {}
-    local count = 0
-    for _, desc in ipairs(char:GetDescendants()) do
-        if desc:IsA("BasePart") then
-            local key = relativePath(char, desc)
-            local bucket = buckets[key]
-            if bucket then
-                local index = (cursor[key] or 0) + 1
-                local match = bucket[index]
-                if match then
-                    cursor[key] = index
-                    count = count + 1
-                    pairs_[count] = { orig = desc, clone = match }
+    local function walk(origNode, cloneNode)
+        local origKids = origNode:GetChildren()
+        local cloneKids = cloneNode:GetChildren()
+        local sameOrder = (#origKids == #cloneKids)
+        if sameOrder then
+            for i = 1, #origKids do
+                local ok = origKids[i]
+                local ck = cloneKids[i]
+                if ok.Name ~= ck.Name or ok.ClassName ~= ck.ClassName then
+                    sameOrder = false
+                    break
                 end
             end
         end
+
+        if sameOrder then
+            for i = 1, #cloneKids do
+                local ok = origKids[i]
+                local ck = cloneKids[i]
+                processMatch(ok, ck)
+                walk(ok, ck)
+            end
+            return
+        end
+
+        -- Fallback O(N) por buckets (nombre + clase) cuando algun hijo no es
+        -- Archivable o el arbol difiere ligeramente.
+        local buckets = {}
+        local cursor = {}
+        for i = 1, #origKids do
+            local ok = origKids[i]
+            local key = ok.Name .. "\0" .. ok.ClassName
+            local b = buckets[key]
+            if b then b[#b + 1] = ok else buckets[key] = { ok } end
+        end
+        for i = 1, #cloneKids do
+            local ck = cloneKids[i]
+            local key = ck.Name .. "\0" .. ck.ClassName
+            local b = buckets[key]
+            local match = nil
+            if b then
+                local idx = (cursor[key] or 0) + 1
+                match = b[idx]
+                if match then cursor[key] = idx end
+            end
+            processMatch(match, ck)
+            if match then
+                walk(match, ck)
+            else
+                -- Sin pareja en el original: aun hay que configurar/limpiar el subarbol.
+                local function cleanOnly(node)
+                    for _, child in ipairs(node:GetChildren()) do
+                        processMatch(nil, child)
+                        cleanOnly(child)
+                    end
+                end
+                cleanOnly(ck)
+            end
+        end
     end
+
+    walk(origRoot, cloneRoot)
+    return pairs_, doomed, humanoid, rootPart
+end
+
+--- Empareja en O(N) un clon recien copiado desde `templateModel` usando
+-- `templatePairs` (evita volver a buscar scripts/configurar propiedades).
+local function pairFromTemplate(templateModel, templatePairs, cloneModel)
+    local origByTemplate = {}
+    for i = 1, #templatePairs do
+        local p = templatePairs[i]
+        origByTemplate[p.clone] = p.orig
+    end
+
+    local pairs_ = {}
+    local function walk(tNode, cNode)
+        local tKids = tNode:GetChildren()
+        local cKids = cNode:GetChildren()
+        local n = math.min(#tKids, #cKids)
+        local aligned = (#tKids == #cKids)
+        if aligned then
+            for i = 1, n do
+                if tKids[i].Name ~= cKids[i].Name or tKids[i].ClassName ~= cKids[i].ClassName then
+                    aligned = false
+                    break
+                end
+            end
+        end
+
+        if aligned then
+            for i = 1, n do
+                local tk, ck = tKids[i], cKids[i]
+                local orig = origByTemplate[tk]
+                if orig and ck:IsA("BasePart") then
+                    pairs_[#pairs_ + 1] = { orig = orig, clone = ck }
+                end
+                walk(tk, ck)
+            end
+            return
+        end
+
+        local buckets = {}
+        local cursor = {}
+        for i = 1, #tKids do
+            local tk = tKids[i]
+            local key = tk.Name .. "\0" .. tk.ClassName
+            local b = buckets[key]
+            if b then b[#b + 1] = tk else buckets[key] = { tk } end
+        end
+        for i = 1, #cKids do
+            local ck = cKids[i]
+            local key = ck.Name .. "\0" .. ck.ClassName
+            local b = buckets[key]
+            local match = nil
+            if b then
+                local idx = (cursor[key] or 0) + 1
+                match = b[idx]
+                if match then cursor[key] = idx end
+            end
+            if match then
+                local orig = origByTemplate[match]
+                if orig and ck:IsA("BasePart") then
+                    pairs_[#pairs_ + 1] = { orig = orig, clone = ck }
+                end
+                walk(match, ck)
+            end
+        end
+    end
+
+    walk(templateModel, cloneModel)
     return pairs_
 end
 
@@ -199,21 +345,16 @@ end
 -- de Sonic a Tails las piezas de Tails se movian con el rig de Sonic: el
 -- clon se veia desarmado y en la pose del emote.
 local function designMatches(model, char)
-    local byPath = {}
-    for _, desc in ipairs(char:GetDescendants()) do
-        if desc:IsA("BasePart") then
-            byPath[relativePath(char, desc)] = desc
-        end
-    end
+    local _, byPath = collectPartsWithPath(char)
+    local modelParts = collectPartsWithPath(model)
 
     local total, same = 0, 0
-    for _, desc in ipairs(model:GetDescendants()) do
-        if desc:IsA("BasePart") then
-            total = total + 1
-            local other = byPath[relativePath(model, desc)]
-            if other and partSignature(other) == partSignature(desc) then
-                same = same + 1
-            end
+    for i = 1, #modelParts do
+        local entry = modelParts[i]
+        total = total + 1
+        local other = byPath[entry.path]
+        if other and partSignature(other) == partSignature(entry.part) then
+            same = same + 1
         end
     end
 
@@ -227,46 +368,45 @@ end
 -- su parte de apoyo (así un antebrazo no se queda flotando).
 -- v14.13: solo si el diseño es el mismo (ver designMatches).
 local function buildDesignPairs(model, char)
-    local byPath, byRole = {}, {}
-    for _, desc in ipairs(char:GetDescendants()) do
-        if desc:IsA("BasePart") then
-            local path = relativePath(char, desc)
-            if byPath[path] == nil then byPath[path] = desc end
-            local role = RIG_ROLE[normalizeName(desc.Name)]
-            if role then
-                local list = byRole[role]
-                if list then
-                    list[#list + 1] = desc
-                else
-                    byRole[role] = { desc }
-                end
+    local charParts, byPath = collectPartsWithPath(char)
+    local byRole = {}
+    for i = 1, #charParts do
+        local desc = charParts[i].part
+        local role = RIG_ROLE[normalizeName(desc.Name)]
+        if role then
+            local list = byRole[role]
+            if list then
+                list[#list + 1] = desc
+            else
+                byRole[role] = { desc }
             end
         end
     end
 
+    local modelParts = collectPartsWithPath(model)
     local pairs_ = {}
     local anchorOf = {}
     local unmatched = {}
-    for _, desc in ipairs(model:GetDescendants()) do
-        if desc:IsA("BasePart") then
-            local role = RIG_ROLE[normalizeName(desc.Name)]
-            local orig = byPath[relativePath(model, desc)]
-            if not orig and role then
-                local candidates = ROLE_FALLBACK[role] or { role }
-                for _, candidate in ipairs(candidates) do
-                    local list = byRole[candidate]
-                    if list and #list > 0 then
-                        orig = table.remove(list, 1)
-                        break
-                    end
+    for i = 1, #modelParts do
+        local entry = modelParts[i]
+        local desc = entry.part
+        local role = RIG_ROLE[normalizeName(desc.Name)]
+        local orig = byPath[entry.path]
+        if not orig and role then
+            local candidates = ROLE_FALLBACK[role] or { role }
+            for _, candidate in ipairs(candidates) do
+                local list = byRole[candidate]
+                if list and #list > 0 then
+                    orig = table.remove(list, 1)
+                    break
                 end
             end
-            if orig then
-                pairs_[#pairs_ + 1] = { orig = orig, clone = desc }
-                if role and not anchorOf[role] then anchorOf[role] = pairs_[#pairs_] end
-            else
-                unmatched[#unmatched + 1] = { clone = desc, role = role }
-            end
+        end
+        if orig then
+            pairs_[#pairs_ + 1] = { orig = orig, clone = desc }
+            if role and not anchorOf[role] then anchorOf[role] = pairs_[#pairs_] end
+        else
+            unmatched[#unmatched + 1] = { clone = desc, role = role }
         end
     end
 
@@ -297,79 +437,205 @@ local function buildDesignPairs(model, char)
     return pairs_
 end
 
---- v14.15: guarda la pose del clon relativa a la base que usa el espejo.
--- Solo se llama cuando alguna parte cambio, asi no se repite la misma pose.
-local function recordPose(clone, base)
+--- v14.25: guarda la pose del clon en espacio LOCAL del root original
+-- (rootCF:Inverse() * partCF) junto con su marca de tiempo real (os.clock).
+-- Asi el clon puede moverse, rotarse o apoyarse en el suelo incluso despues
+-- de congelarse, y el emote se reproduce siempre a 1.0x sin importar UpdateHz,
+-- FPS o LOD por distancia.
+local function recordPose(clone, rootCF, now)
+    if not (clone and rootCF) then return end
+    now = now or os.clock()
+    if clone.lastPoseTime and (now - clone.lastPoseTime) + 1e-4 < MIN_RECORD_DT then
+        return
+    end
+
     local buffer = clone.poseBuffer
     if not buffer then
         buffer = {}
-        for i = 1, POSE_SAMPLES do buffer[i] = {} end
         clone.poseBuffer = buffer
         clone.poseHead = 0
+        clone.poseCount = 0
     end
-    local head = (clone.poseHead % POSE_SAMPLES) + 1
+
+    local head = (clone.poseHead % MAX_POSE_SAMPLES) + 1
     local sample = buffer[head]
-    table.clear(sample)
+    if not sample then
+        sample = { t = now, cfs = {} }
+        buffer[head] = sample
+    else
+        sample.t = now
+        table.clear(sample.cfs)
+    end
+
+    local rootInv = rootCF:Inverse()
+    local cfs = sample.cfs
     local pairs_ = clone.pairs
     for i = 1, #pairs_ do
         local pair = pairs_[i]
         local orig = pair.orig
-        if orig.Parent then
-            sample[i] = pair.rel and (orig.CFrame * pair.rel) or orig.CFrame
+        if orig and orig.Parent then
+            local partCF = pair.rel and (orig.CFrame * pair.rel) or orig.CFrame
+            cfs[i] = rootInv * partCF
         end
     end
+
     clone.poseHead = head
-    clone.poseCount = math.min((clone.poseCount or 0) + 1, POSE_SAMPLES)
-    clone.poseBase = base
+    clone.poseCount = math.min((clone.poseCount or 0) + 1, MAX_POSE_SAMPLES)
+    clone.lastPoseTime = now
 end
 
---- Copia las poses guardadas a una lista ordenada (de la mas vieja a la
--- mas nueva) para repetirla en bucle.
+--- Copia las poses guardadas (hasta MAX_POSE_DURATION s) a una secuencia
+-- ordenada con tiempos normalizados para repetirla en bucle a 1.0x.
 local function captureEmoteSequence(clone)
     local buffer = clone.poseBuffer
-    local count = math.min(clone.poseCount or 0, POSE_SAMPLES)
-    if not buffer or count == 0 or not clone.poseBase then return 0 end
-    local sequence = {}
-    local head = clone.poseHead or 0
-    for i = 1, count do
-        local index = ((head - count + i - 1) % POSE_SAMPLES) + 1
-        sequence[i] = buffer[index]
-    end
-    clone.emoteSequence = sequence
-    clone.emoteIndex = count - 1
-    clone.emoteBase = clone.poseBase
-    return count
-end
+    local count = math.min(clone.poseCount or 0, MAX_POSE_SAMPLES)
+    if not buffer or count == 0 then return 0 end
 
---- Repite el emote guardado en un clon congelado.
-local function playFrozenEmote(clone)
-    local sequence = clone.emoteSequence
-    local base = clone.emoteBase
-    if not sequence or #sequence == 0 or not base then return end
-    local index = ((clone.emoteIndex or 0) % #sequence) + 1
-    clone.emoteIndex = index
-    local sample = sequence[index]
-    local pairs_ = clone.pairs
-    for i = 1, #pairs_ do
-        local rel = sample[i]
-        if rel then
-            pairs_[i].clone.CFrame = base * rel
+    local head = clone.poseHead or 0
+    local newest = buffer[head]
+    if not newest then return 0 end
+
+    local sequence = {}
+    local t0 = nil
+    for i = 1, count do
+        local index = ((head - count + i - 1) % MAX_POSE_SAMPLES) + 1
+        local sample = buffer[index]
+        if sample and (newest.t - sample.t) <= MAX_POSE_DURATION then
+            if not t0 then t0 = sample.t end
+            sequence[#sequence + 1] = {
+                t = sample.t - t0,
+                cfs = sample.cfs,
+            }
         end
     end
+
+    local seqLen = #sequence
+    if seqLen == 0 then return 0 end
+
+    local rawDuration = sequence[seqLen].t
+    local stepDt = (seqLen > 1)
+        and math.clamp(rawDuration / (seqLen - 1), MIN_RECORD_DT, 0.25)
+        or 0
+    local duration = (seqLen > 1) and (rawDuration + stepDt) or 0
+
+    clone.emoteSequence = sequence
+    clone.emoteDuration = duration
+    -- Arranca en la ultima pose para evitar saltos al congelar.
+    clone.emoteTime = (seqLen > 1) and math.max(0, rawDuration) or 0
+    clone.emoteCursor = seqLen
+
+    -- Liberar el ring buffer: un clon congelado ya no vuelve a grabar.
+    clone.poseBuffer = nil
+    clone.poseHead = 0
+    clone.poseCount = 0
+    return seqLen
+end
+
+--- Calcula y aplica la pose actual de un clon congelado respecto a su
+-- `clone.anchorCF` actual (siempre movible/rotable/ajustable).
+local function applyFrozenPose(clone, useBulk, bulkParts, bulkCFrames)
+    local sequence = clone.emoteSequence
+    if not sequence or #sequence == 0 then return end
+    local anchor = clone.anchorCF
+    if not anchor then return end
+
+    local seqLen = #sequence
+    local s1, s2, alpha = sequence[1], nil, 0
+    if seqLen > 1 and (clone.emoteDuration or 0) > 0 then
+        local t = (clone.emoteTime or 0) % clone.emoteDuration
+        local cursor = clone.emoteCursor or 1
+        if cursor < 1 or cursor > seqLen then cursor = 1 end
+
+        -- Busqueda con cursor O(1) amortizado.
+        if sequence[cursor].t > t then
+            cursor = 1
+        end
+        while cursor < seqLen and sequence[cursor + 1].t <= t do
+            cursor = cursor + 1
+        end
+        clone.emoteCursor = cursor
+
+        s1 = sequence[cursor]
+        if cursor < seqLen then
+            s2 = sequence[cursor + 1]
+            local span = s2.t - s1.t
+            if span > 1e-5 then
+                alpha = math.clamp((t - s1.t) / span, 0, 1)
+            end
+        else
+            -- Ultima muestra -> vuelta suave a la primera muestra.
+            s2 = sequence[1]
+            local span = clone.emoteDuration - s1.t
+            if span > 1e-5 then
+                alpha = math.clamp((t - s1.t) / span, 0, 1)
+            end
+        end
+    end
+
+    local cfs1 = s1 and s1.cfs
+    local cfs2 = s2 and s2.cfs
+    if not cfs1 then return end
+
+    local pairs_ = clone.pairs
+    local canLerp = (alpha > 0.001 and alpha < 0.999 and cfs2 ~= nil)
+    for i = 1, #pairs_ do
+        local rel1 = cfs1[i]
+        if rel1 then
+            local rel = rel1
+            if canLerp then
+                local rel2 = cfs2[i]
+                if rel2 and type(rel1.Lerp) == "function" then
+                    rel = rel1:Lerp(rel2, alpha)
+                end
+            end
+            local target = anchor * rel
+            local part = pairs_[i].clone
+            if part and part.Parent then
+                if useBulk and bulkParts and bulkCFrames then
+                    bulkParts[#bulkParts + 1] = part
+                    bulkCFrames[#bulkCFrames + 1] = target
+                else
+                    part.CFrame = target
+                end
+            end
+        end
+    end
+end
+
+--- Repite el emote guardado en un clon congelado avanzando por dt real.
+local function playFrozenEmote(clone, dt, useBulk, bulkParts, bulkCFrames)
+    local sequence = clone.emoteSequence
+    if not sequence or #sequence == 0 then return end
+    local duration = clone.emoteDuration or 0
+    if #sequence > 1 and duration > 0 then
+        local adv = math.clamp(tonumber(dt) or 0, 0, 0.25)
+        clone.emoteTime = ((clone.emoteTime or 0) + adv) % duration
+    end
+    applyFrozenPose(clone, useBulk, bulkParts, bulkCFrames)
 end
 
 --- v14.14: deja el clon congelado con el modelo y la pose que tenia.
 -- Se usa cuando el jugador cambia a otro modelo (Sonic -> Tails) y el
 -- usuario quiere guardar la toma vieja: el clon se queda como estaba en
 -- vez de rehacerse con el modelo nuevo y desarmarse.
--- v14.15: ademas repite las poses guardadas, asi sigue con el emote.
+-- v14.15 / v14.25: ademas repite las poses guardadas a 1.0x real y conserva
+-- su posicion visual exacta si venia en modo "Seguir movimiento".
 local function freezeClone(clone, why)
-    if not clone then return end
+    if not clone or clone.frozen then return end
     clone.frozen = true
+
+    if C.Mode == MODE_FOLLOW and clone.baseRoot and clone.lastRootCF then
+        clone.anchorCF = clone.anchorCF * (clone.baseRoot:Inverse() * clone.lastRootCF)
+        clone.baseRoot = nil
+        clone._baseRootCached = nil
+        clone._baseRootInv = nil
+    end
+
     local poses = captureEmoteSequence(clone)
+    clone._lastBase = nil
     if poses > 0 then
-        log("clon %02d congelado con el modelo anterior (%s); sigue el emote guardado (%d poses)",
-            clone.index or 0, tostring(why or "cambio de modelo"), poses)
+        log("clon %02d congelado con el modelo anterior (%s); sigue el emote guardado (%d poses, %.2fs)",
+            clone.index or 0, tostring(why or "cambio de modelo"), poses, clone.emoteDuration or 0)
     else
         log("clon %02d congelado con el modelo anterior (%s); sin poses guardadas, queda quieto",
             clone.index or 0, tostring(why or "cambio de modelo"))
@@ -392,64 +658,91 @@ local function rebindDesign(clone, char, root)
     clone._baseRootInv  = nil
     clone._baseRootCached = nil
     clone.lastRootPos   = root.Position
+    clone.lastRootCF    = root.CFrame
     clone._lastBase     = nil
     return true
 end
 
 --- Altura de la raíz sobre los pies, para apoyar el clon en el suelo.
-local function computeFootOffset(char, root)
+-- Ignora partes invisibles/hitboxes gigantes y usa HipHeight en rigs R15.
+local function computeFootOffset(char, root, humanoid)
+    humanoid = humanoid or char:FindFirstChildOfClass("Humanoid")
+    if humanoid then
+        local ok, offset = pcall(function()
+            if humanoid.RigType == Enum.HumanoidRigType.R15 and humanoid.HipHeight > 0.1 then
+                return humanoid.HipHeight + root.Size.Y * 0.5
+            end
+            return nil
+        end)
+        if ok and offset then
+            return math.clamp(offset, 0.5, 12)
+        end
+    end
+
     local lowest = math.huge
+    local fallbackLowest = math.huge
     for _, desc in ipairs(char:GetDescendants()) do
         if desc:IsA("BasePart") then
-            local bottom = desc.Position.Y - desc.Size.Y * 0.5
-            if bottom < lowest then lowest = bottom end
+            local s = desc.Size
+            local cf = desc.CFrame
+            local halfY = (math.abs(cf.RightVector.Y) * s.X
+                + math.abs(cf.UpVector.Y) * s.Y
+                + math.abs(cf.LookVector.Y) * s.Z) * 0.5
+            local bottom = desc.Position.Y - halfY
+            if bottom < fallbackLowest then fallbackLowest = bottom end
+            if desc ~= root and desc.Transparency < 0.99 and s.Magnitude <= 16 then
+                if bottom < lowest then lowest = bottom end
+            end
         end
     end
-    if lowest == math.huge then return root.Size.Y * 0.5 end
-    return math.clamp(root.Position.Y - lowest, 0.5, 12)
+    local picked = (lowest ~= math.huge) and lowest or fallbackLowest
+    if picked == math.huge then return root.Size.Y * 0.5 end
+    return math.clamp(root.Position.Y - picked, 0.5, 12)
 end
 
---- Deja el modelo del clon listo: anclado, sin colisión ni scripts.
-local function prepareCloneModel(model)
-    local doomed = {}
-    for _, desc in ipairs(model:GetDescendants()) do
-        if desc:IsA("BasePart") then
-            desc.Anchored = true
-            desc.CanCollide = false
-            desc.CanQuery = false
-            desc.CanTouch = false
-            desc.Massless = true
-            -- v12.6: las sombras de 40 personajes son caras en el shadow map.
-            desc.CastShadow = (C.CastShadows ~= false)
-        elseif desc:IsA("Script") or desc:IsA("LocalScript") then
-            table.insert(doomed, desc)
+--- Apaga de forma segura el Humanoid y destruye su Animator si procede.
+-- Nota: Humanoid.Enabled NO existe en Roblox; el error previo dentro de pcall
+-- impedia que se ejecutara EvaluateStateMachine = false.
+local function disableCloneHumanoid(humanoid, disabled)
+    if not humanoid then return end
+    if disabled then
+        pcall(function() humanoid:ChangeState(Enum.HumanoidStateType.Physics) end)
+        pcall(function() humanoid.EvaluateStateMachine = false end)
+        for _, state in ipairs({
+            Enum.HumanoidStateType.Running,
+            Enum.HumanoidStateType.Climbing,
+            Enum.HumanoidStateType.Swimming,
+            Enum.HumanoidStateType.Freefall,
+            Enum.HumanoidStateType.Jumping,
+            Enum.HumanoidStateType.Ragdoll,
+            Enum.HumanoidStateType.GettingUp,
+        }) do
+            pcall(function() humanoid:SetStateEnabled(state, false) end)
+        end
+    else
+        pcall(function() humanoid.EvaluateStateMachine = true end)
+    end
+end
+
+--- Configura el Humanoid del clon y destruye los scripts/Animator recolectados.
+local function finalizeCloneModel(model, doomed, humanoid, rootPart)
+    if doomed then
+        for i = 1, #doomed do
+            pcall(function() doomed[i]:Destroy() end)
         end
     end
-    for _, desc in ipairs(doomed) do
-        pcall(function() desc:Destroy() end)
-    end
 
-    local humanoid = model:FindFirstChildOfClass("Humanoid")
     if humanoid then
-        humanoid.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
-        humanoid.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
-        humanoid.BreakJointsOnDeath = false
-        humanoid.WalkSpeed = 0
-        humanoid.JumpPower = 0
-        humanoid.AutoRotate = false
-        -- v12.6: al copiar CFrames no necesitamos la maquina de estados,
-        -- salud, nametag ni fisica del Humanoid. Apagarlo quita trabajo
-        -- por personaje sin cambiar el aspecto del clon.
+        pcall(function()
+            humanoid.DisplayDistanceType = Enum.HumanoidDisplayDistanceType.None
+            humanoid.HealthDisplayType = Enum.HumanoidHealthDisplayType.AlwaysOff
+            humanoid.BreakJointsOnDeath = false
+            humanoid.WalkSpeed = 0
+            humanoid.JumpPower = 0
+            humanoid.AutoRotate = false
+        end)
         if C.DisableHumanoid ~= false then
-            pcall(function()
-                humanoid:ChangeState(Enum.HumanoidStateType.Physics)
-                humanoid.Enabled = false
-                -- Evaluar la maquina de estados cuesta por personaje incluso
-                -- con el Humanoid apagado; en clientes nuevos se puede cortar.
-                humanoid.EvaluateStateMachine = false
-            end)
-            -- El Animator evalua pistas cada frame y nosotros ya escribimos
-            -- los CFrames absolutos: sin animador no se pelea con el espejo.
+            disableCloneHumanoid(humanoid, true)
             local animator = humanoid:FindFirstChildOfClass("Animator")
             if animator then
                 pcall(function() animator:Destroy() end)
@@ -457,29 +750,11 @@ local function prepareCloneModel(model)
         end
     end
 
-    local root = model:FindFirstChild("HumanoidRootPart")
-    if root then model.PrimaryPart = root end
-end
-
---- Si tu personaje está oculto (Transparency = 1), los clones deben
--- seguir viéndose: recupera la transparencia real guardada por el HUD.
-local function applyCloneTransparency(char, clone)
-    local saved = UCam.Hud and UCam.Hud.Transparencies
-    if not (UCam.Hud and UCam.Hud.CharacterHidden) then return end
-
-    local map = {}
-    for _, desc in ipairs(char:GetDescendants()) do
-        if desc:IsA("BasePart") or desc:IsA("Decal") then
-            local value = desc.Transparency
-            if saved and saved[desc] ~= nil then value = saved[desc] end
-            map[relativePath(char, desc)] = value
-        end
-    end
-    for _, desc in ipairs(clone:GetDescendants()) do
-        if desc:IsA("BasePart") or desc:IsA("Decal") then
-            local value = map[relativePath(clone, desc)]
-            if value ~= nil then desc.Transparency = value end
-        end
+    if rootPart then
+        model.PrimaryPart = rootPart
+    else
+        local root = model:FindFirstChild("HumanoidRootPart")
+        if root then model.PrimaryPart = root end
     end
 end
 
@@ -518,20 +793,26 @@ local function renumberClones()
     end
 end
 
---- Parámetros de raycast que ignoran personajes y clones.
+--- Parámetros de raycast que ignoran personajes y clones (cacheado).
+local function invalidateRaycastCache()
+    C._rayParams = nil
+end
+
 local function buildRaycastParams()
+    if C._rayParams then return C._rayParams end
     local exclude = {}
-    if UCam.character then table.insert(exclude, UCam.character) end
+    if UCam.character then exclude[#exclude + 1] = UCam.character end
     for _, player in ipairs(UCam.Players:GetPlayers()) do
-        if player.Character then table.insert(exclude, player.Character) end
+        if player.Character then exclude[#exclude + 1] = player.Character end
     end
     for _, clone in ipairs(C.Items) do
-        if clone.model then table.insert(exclude, clone.model) end
+        if clone.model then exclude[#exclude + 1] = clone.model end
     end
     local params = RaycastParams.new()
     params.FilterType = Enum.RaycastFilterType.Exclude
     params.FilterDescendantsInstances = exclude
     params.IgnoreWater = true
+    C._rayParams = params
     return params
 end
 
@@ -541,14 +822,16 @@ local function cursorWorldPoint()
     if not cam then return nil end
 
     local origin, direction
-    local playerMouse = UCam.player:GetMouse()
-    if playerMouse and playerMouse.UnitRay then
-        origin = playerMouse.UnitRay.Origin
-        direction = playerMouse.UnitRay.Direction
-    else
-        local loc = UCam.UserInputService:GetMouseLocation()
+    local loc = UCam.UserInputService:GetMouseLocation()
+    if loc and cam.ViewportPointToRay then
         local ray = cam:ViewportPointToRay(loc.X, loc.Y)
         origin, direction = ray.Origin, ray.Direction
+    else
+        local playerMouse = UCam.player and UCam.player:GetMouse()
+        if playerMouse and playerMouse.UnitRay then
+            origin = playerMouse.UnitRay.Origin
+            direction = playerMouse.UnitRay.Direction
+        end
     end
     if not origin or not direction then return nil end
 
@@ -571,21 +854,30 @@ local function cameraWorldPoint()
 end
 
 --- Suelo justo debajo de un punto (para snap vertical).
-local function groundPointBelow(point, dropHeight)
+local function groundPointBelow(point, dropHeight, topMargin)
+    local margin = topMargin or 1.5
     local result = workspace:Raycast(
-        point + Vector3.new(0, 4, 0),
-        Vector3.new(0, -(4 + (dropHeight or 500)), 0),
+        point + Vector3.new(0, margin, 0),
+        Vector3.new(0, -(margin + (dropHeight or 500)), 0),
         buildRaycastParams()
     )
     if result then return result.Position end
     return nil
 end
 
+--- Aplica inmediatamente el cambio de `anchorCF` si el clon esta congelado.
+local function syncCloneAnchor(clone)
+    clone._lastBase = nil
+    if clone.frozen then
+        applyFrozenPose(clone, false)
+    end
+end
+
 local function positionCloneAt(clone, worldPoint)
     if not (clone and worldPoint) then return false end
     local point = worldPoint
     if C.SnapToGround then
-        local ground = groundPointBelow(worldPoint)
+        local ground = groundPointBelow(worldPoint, 500, 1.5)
         if ground then point = ground end
     end
     local anchor = CFrame.new(point + Vector3.new(0, clone.footOffset + 0.05, 0))
@@ -594,10 +886,13 @@ local function positionCloneAt(clone, worldPoint)
 
     -- En modo "Seguir", fijar la referencia actual para que el clon
     -- aparezca justo donde acabas de hacer clic.
-    if C.Mode == MODE_FOLLOW then
+    if not clone.frozen and C.Mode == MODE_FOLLOW then
         local _, _, root = sourceCharacter(clone.source)
         clone.baseRoot = root and root.CFrame or nil
+        clone._baseRootCached = nil
+        clone._baseRootInv = nil
     end
+    syncCloneAnchor(clone)
     return true
 end
 
@@ -605,42 +900,70 @@ end
 -- CREACIÓN DE MODELOS
 -- ============================================================
 
+--- Posiciona las partes del clon antes de parentarlo al workspace.
+local function applyInitialPose(clone, root)
+    local base
+    if C.Mode == MODE_FOLLOW and clone.baseRoot then
+        base = clone.anchorCF * clone.baseRoot:Inverse()
+    else
+        base = clone.anchorCF * root.CFrame:Inverse()
+    end
+    local pairs_ = clone.pairs
+    for i = 1, #pairs_ do
+        pairs_[i].clone.CFrame = base * pairs_[i].orig.CFrame
+    end
+end
+
 --- Crea el modelo clonado y lo posiciona en su anclaje.
-local function instantiateClone(char, root, anchorCF, baseRoot, footOffset)
-    local ok, model = pcall(function() return char:Clone() end)
-    if not ok or not model then return nil end
+-- Si `template` se proporciona, clona desde el primer clon ya limpio en vez de
+-- volver a clonar scripts/animators del personaje original.
+local function instantiateClone(char, root, anchorCF, baseRoot, footOffset, template)
+    local hiddenSaved = (UCam.Hud and UCam.Hud.CharacterHidden)
+        and (UCam.Hud.Transparencies or {}) or nil
 
-    model.Name = "UCam_Clone"
-    prepareCloneModel(model)
-    applyCloneTransparency(char, model)
-
-    local partPairs = buildPartPairs(char, model)
-    if #partPairs == 0 then
-        pcall(function() model:Destroy() end)
-        return nil
+    local model, partPairs
+    if template and template.model then
+        local ok, m = pcall(function() return template.model:Clone() end)
+        if not ok or not m then return nil end
+        model = m
+        partPairs = pairFromTemplate(template.model, template.pairs, model)
+        if #partPairs == 0 then
+            pcall(function() model:Destroy() end)
+            return nil
+        end
+        local cloneRoot = model:FindFirstChild("HumanoidRootPart")
+        if cloneRoot then model.PrimaryPart = cloneRoot end
+    else
+        local ok, m = pcall(function() return char:Clone() end)
+        if not ok or not m then return nil end
+        model = m
+        model.Name = "UCam_Clone"
+        local doomed, humanoid, rootPart
+        partPairs, doomed, humanoid, rootPart = prepareAndPairClone(char, model, hiddenSaved, true)
+        if #partPairs == 0 then
+            pcall(function() model:Destroy() end)
+            return nil
+        end
+        finalizeCloneModel(model, doomed, humanoid, rootPart)
     end
 
     local clone = {
-        model      = model,
-        pairs      = partPairs,
-        sourceChar = char,
-        sourceRoot = root,
-        anchorCF   = anchorCF,
-        baseRoot   = (C.Mode == MODE_FOLLOW) and (baseRoot or root.CFrame) or nil,
-        footOffset = footOffset,
+        model       = model,
+        pairs       = partPairs,
+        sourceChar  = char,
+        sourceRoot  = root,
+        anchorCF    = anchorCF,
+        baseRoot    = (C.Mode == MODE_FOLLOW) and (baseRoot or root.CFrame) or nil,
+        footOffset  = footOffset,
+        lastRootCF  = root.CFrame,
+        lastRootPos = root.Position,
     }
 
     -- Posicionar antes de entrar al workspace: evita un frame en el
     -- sitio original con todos los clones amontonados.
-    local base
-    if C.Mode == MODE_FOLLOW and clone.baseRoot then
-        base = anchorCF * clone.baseRoot:Inverse()
-    else
-        base = anchorCF * root.CFrame:Inverse()
-    end
-    for i = 1, #partPairs do
-        partPairs[i].clone.CFrame = base * partPairs[i].orig.CFrame
-    end
+    applyInitialPose(clone, root)
+    -- Registrar la pose inicial por si el jugador cambia de modelo al instante.
+    recordPose(clone, root.CFrame, os.clock())
 
     model.Parent = workspace
     UCam.trackInstance(model, "Clones:model")
@@ -649,49 +972,46 @@ end
 
 --- Rehace el modelo de un clon (respawn o cambio de apariencia).
 local function rebuildOne(clone, char, root)
+    local hiddenSaved = (UCam.Hud and UCam.Hud.CharacterHidden)
+        and (UCam.Hud.Transparencies or {}) or nil
+
     local ok, model = pcall(function() return char:Clone() end)
     if not ok or not model then return false end
 
     model.Name = "UCam_Clone"
-    prepareCloneModel(model)
-    applyCloneTransparency(char, model)
-
-    local partPairs = buildPartPairs(char, model)
+    local partPairs, doomed, humanoid, rootPart = prepareAndPairClone(char, model, hiddenSaved, true)
     if #partPairs == 0 then
         pcall(function() model:Destroy() end)
         return false
     end
+    finalizeCloneModel(model, doomed, humanoid, rootPart)
 
     local oldModel = clone.model
     clone.model = model
     clone.pairs = partPairs
     clone.sourceChar = char
     clone.sourceRoot = root
-    clone.footOffset = computeFootOffset(char, root)
+    clone.footOffset = computeFootOffset(char, root, humanoid)
     clone.frozen = false
     clone.poseBuffer = nil
     clone.poseCount = 0
     clone.poseHead = 0
-    clone.poseBase = nil
+    clone.lastPoseTime = nil
     clone.emoteSequence = nil
-    clone.emoteIndex = nil
-    clone.emoteBase = nil
+    clone.emoteDuration = nil
+    clone.emoteTime = nil
+    clone.emoteCursor = nil
     clone.baseRoot = (C.Mode == MODE_FOLLOW) and root.CFrame or nil
+    clone.lastRootCF = root.CFrame
+    clone.lastRootPos = root.Position
     -- v12.7: el modelo cambió, así que el espejo debe reescribir todo.
     clone._lastBase = nil
     clone._lastRebind = char
     clone._baseRootCached = nil
     clone._baseRootInv = nil
 
-    local base
-    if C.Mode == MODE_FOLLOW and clone.baseRoot then
-        base = clone.anchorCF * clone.baseRoot:Inverse()
-    else
-        base = clone.anchorCF * root.CFrame:Inverse()
-    end
-    for i = 1, #partPairs do
-        partPairs[i].clone.CFrame = base * partPairs[i].orig.CFrame
-    end
+    applyInitialPose(clone, root)
+    recordPose(clone, root.CFrame, os.clock())
 
     model.Parent = workspace
     UCam.trackInstance(model, "Clones:model")
@@ -699,6 +1019,7 @@ local function rebuildOne(clone, char, root)
         UCam.untrackInstance(oldModel)
         pcall(function() oldModel:Destroy() end)
     end
+    invalidateRaycastCache()
     applyLabel(clone)
     return true
 end
@@ -709,11 +1030,13 @@ local function ensureSourceTracking(player)
     local conn = player.CharacterAdded:Connect(function(char)
         -- CharacterAdded llega antes de que el personaje termine de
         -- ensamblarse: esperar la raíz evita reconstruir dos veces.
+        invalidateRaycastCache()
         task.spawn(function()
             if char and char.Parent then
                 char:WaitForChild("HumanoidRootPart", 5)
                 task.wait()
             end
+            invalidateRaycastCache()
             if UCam.rebuildClonesFor then UCam.rebuildClonesFor(player) end
         end)
     end)
@@ -744,10 +1067,12 @@ end
 local function updateClones(dt)
     if #C.Items == 0 then return end
 
-    local rate = math.clamp(tonumber(C.UpdateHz) or 30, 10, 60)
+    local rate = math.clamp(tonumber(C.UpdateHz) or DEFAULT_UPDATE_HZ, 10, 60)
     C._accum = (C._accum or 0) + (dt or 0)
     if C._accum + 1e-4 < (1 / rate) then return end
+    local stepDt = math.min(C._accum, 0.25)
     C._accum = 0
+    local now = os.clock()
     -- Solo para diagnostico: escrituras del ultimo tick (no cuesta nada).
     C._lastWrites = 0
 
@@ -791,7 +1116,7 @@ local function updateClones(dt)
 
     for _, clone in ipairs(C.Items) do
         if clone.frozen then
-            playFrozenEmote(clone)
+            playFrozenEmote(clone, stepDt, useBulk, bulkParts, bulkCFrames)
             continue
         end
         local model = clone.model
@@ -808,11 +1133,11 @@ local function updateClones(dt)
                 local rebound = rebindDesign(clone, newChar, newRoot)
                 if not rebound and C.KeepDesign then
                     if C.KeepOldModel then
-                        -- Otro modelo (Sonic -> Tails) y el usuario quiere
+                        -- Otro modelo (Sonic -> Amy) y el usuario quiere
                         -- conservar la toma: el clon se queda como estaba.
                         freezeClone(clone, "el jugador usa otro modelo")
-                        char = clone.sourceChar
                         clone._lastRebind = newChar
+                        playFrozenEmote(clone, stepDt, useBulk, bulkParts, bulkCFrames)
                         continue
                     end
                     -- Sin "conservar": se rehace el clon con el diseño nuevo.
@@ -841,14 +1166,16 @@ local function updateClones(dt)
 
         if model and model.Parent and char and char.Parent and root then
             clone.sourceRoot = root
+            local rootCF = root.CFrame
 
             -- Si el original se teletransporta, reanclar la base.
             if follow then
                 if clone.lastRootPos and (root.Position - clone.lastRootPos).Magnitude > 60 then
-                    clone.baseRoot = root.CFrame
+                    clone.baseRoot = rootCF
                 end
                 clone.lastRootPos = root.Position
             end
+            clone.lastRootCF = rootCF
 
             -- LOD: lejos de la camara se actualiza menos a menudo.
             local far = camPos and farDistance > 0
@@ -875,7 +1202,6 @@ local function updateClones(dt)
                         entry = {}
                         if key ~= nil then invCache[key] = entry end
                     end
-                    local rootCF = root.CFrame
                     if entry.cf ~= rootCF then
                         entry.cf = rootCF
                         entry.inv = rootCF:Inverse()
@@ -912,15 +1238,16 @@ local function updateClones(dt)
                     end
                 end
                 clone._lastBase = base
-                if writes > 0 then recordPose(clone, base) end
+                if writes > 0 then recordPose(clone, rootCF, now) end
                 C._lastWrites = (C._lastWrites or 0) + writes
             end
         end
     end
 
     if useBulk and #bulkParts > 0 then
+        local mode = Enum.BulkMoveMode and Enum.BulkMoveMode.FireCFrameChanged
         local ok = pcall(function()
-            workspace:BulkMoveTo(bulkParts, bulkCFrames, Enum.BulkMoveMode.DontFireCFrameChanged)
+            workspace:BulkMoveTo(bulkParts, bulkCFrames, mode)
         end)
         if not ok then
             -- Fallback defensivo: escribir una a una y no volver a intentarlo.
@@ -1012,7 +1339,7 @@ function UCam.spawnClones(opts)
         player = UCam.player
     end
 
-    local char, _, root = sourceCharacter(player)
+    local char, humanoid, root = sourceCharacter(player)
     if not char then
         return 0, "Ese jugador todavía no tiene personaje. Inténtalo en un momento."
     end
@@ -1022,12 +1349,12 @@ function UCam.spawnClones(opts)
         return 0, ("Tope de %d clones alcanzado. Elimina alguno primero."):format(C.MaxClones)
     end
 
-    local count = math.floor(tonumber(opts.count) or C.Count or 6)
+    local count = math.floor(tonumber(opts.count) or C.Count or 1)
     count = math.clamp(count, 1, remaining)
 
     local layout = opts.layout or C.Layout or LAYOUT_GRID
     local spacing = math.clamp(tonumber(opts.spacing) or C.Spacing or 3.5, 1, 30)
-    local footOffset = computeFootOffset(char, root)
+    local footOffset = computeFootOffset(char, root, humanoid)
 
     local baseCF = opts.cf
     if typeof(baseCF) ~= "CFrame" then
@@ -1035,31 +1362,77 @@ function UCam.spawnClones(opts)
     end
 
     C.SourcePlayer = player
-    local placed = 0
-    for i = 1, count do
-        local anchor = formationAnchor(baseCF, i, count, layout, spacing)
-        local clone = instantiateClone(char, root, anchor, root.CFrame, footOffset)
-        if clone then
-            -- v12.6.1: faltaba fijar el jugador de origen. Sin esto la cache
-            -- de inversas (y las etiquetas, el respawn y el borrado) recibian
-            -- nil como clave y el loop de espejo fallaba cada frame.
-            clone.source = player
-            table.insert(C.Items, clone)
-            ensureSourceTracking(player)
-            placed = placed + 1
-        end
-    end
 
-    if placed == 0 then
+    -- Clonar #1 siempre como plantilla limpia: los siguientes se copian desde
+    -- este modelo ya sin scripts ni Animator y con las propiedades listas.
+    local firstAnchor = formationAnchor(baseCF, 1, count, layout, spacing)
+    local template = instantiateClone(char, root, firstAnchor, root.CFrame, footOffset, nil)
+    if not template then
         return 0, "No se pudo clonar el personaje."
     end
+    template.source = player
+    table.insert(C.Items, template)
+    ensureSourceTracking(player)
+    invalidateRaycastCache()
 
+    local placed = 1
     C.Selected = #C.Items
     renumberClones()
     ensureRenderLoop()
 
+    if count > 1 then
+        if opts.async then
+            local token = (C._spawnToken or 0) + 1
+            C._spawnToken = token
+            task.spawn(function()
+                local budgetStart = os.clock()
+                for i = 2, count do
+                    if C._spawnToken ~= token or not (char.Parent and root.Parent) then
+                        break
+                    end
+                    if #C.Items >= C.MaxClones then break end
+                    local anchor = formationAnchor(baseCF, i, count, layout, spacing)
+                    local clone = instantiateClone(char, root, anchor, root.CFrame, footOffset, template)
+                    if clone then
+                        clone.source = player
+                        table.insert(C.Items, clone)
+                        placed = placed + 1
+                    end
+                    if (os.clock() - budgetStart) > 0.010 then
+                        invalidateRaycastCache()
+                        renumberClones()
+                        task.wait()
+                        budgetStart = os.clock()
+                    end
+                end
+                C.Selected = #C.Items
+                invalidateRaycastCache()
+                renumberClones()
+                if opts.onDone then opts.onDone(placed) end
+                if not opts.silent then
+                    UCam.notify("Clones", ("%d clones de %s colocados (%d en total). Arrastra con 'Colocar con clic' para moverlos."):format(
+                        placed, player.Name, #C.Items), 5)
+                end
+            end)
+            return placed
+        else
+            for i = 2, count do
+                local anchor = formationAnchor(baseCF, i, count, layout, spacing)
+                local clone = instantiateClone(char, root, anchor, root.CFrame, footOffset, template)
+                if clone then
+                    clone.source = player
+                    table.insert(C.Items, clone)
+                    placed = placed + 1
+                end
+            end
+            C.Selected = #C.Items
+            invalidateRaycastCache()
+            renumberClones()
+        end
+    end
+
     if not opts.silent then
-        UCam.notify("Clones", ("%d clones de %s colocados (%d en total). Usa 'Colocar con clic' para moverlos."):format(
+        UCam.notify("Clones", ("%d clon(es) de %s colocados (%d en total). Arrastra con 'Colocar con clic' para moverlos."):format(
             placed, player.Name, #C.Items), 5)
     end
     return placed
@@ -1098,6 +1471,7 @@ function UCam.deleteClone(index)
     if C.Selected > #C.Items then C.Selected = #C.Items end
 
     renumberClones()
+    invalidateRaycastCache()
     releaseSourceTracking(clone.source)
     if #C.Items == 0 then stopRenderLoop() end
     return true
@@ -1105,6 +1479,8 @@ end
 
 --- Borra todos los clones. `silent` evita la notificación (Unload).
 function UCam.clearClones(silent)
+    C._spawnToken = (C._spawnToken or 0) + 1
+    C._dragging = false
     for i = #C.Items, 1, -1 do
         local clone = C.Items[i]
         if clone.model then
@@ -1114,6 +1490,7 @@ function UCam.clearClones(silent)
     end
     table.clear(C.Items)
     C.Selected = 0
+    invalidateRaycastCache()
 
     for player, conn in pairs(C._charConns) do
         UCam.untrackConnection(conn)
@@ -1141,12 +1518,12 @@ end
 
 function UCam.setClonesPlacement(enabled)
     C.PlaceWithCursor = enabled and true or false
-    if C.PlaceWithCursor then
-        if C.Selected == 0 then
-            UCam.notify("Clones", "Modo colocar activo: selecciona un clon en la lista y haz clic en el mapa.", 5)
-        else
-            UCam.notify("Clones", "Haz clic en el mapa para mover el clon seleccionado.", 4)
-        end
+    if not C.PlaceWithCursor then
+        C._dragging = false
+    elseif C.Selected == 0 then
+        UCam.notify("Clones", "Modo mover activo: selecciona un clon y haz clic o arrastra en el mapa.", 5)
+    else
+        UCam.notify("Clones", "Haz clic o arrastra en el mapa para mover el clon seleccionado.", 4)
     end
     return true
 end
@@ -1165,7 +1542,7 @@ end
 
 --- Cambia la frecuencia del espejo (10-60 Hz).
 function UCam.setCloneUpdateRate(hz)
-    C.UpdateHz = math.clamp(tonumber(hz) or 30, 10, 60)
+    C.UpdateHz = math.clamp(tonumber(hz) or DEFAULT_UPDATE_HZ, 10, 60)
     C._accum = 0
     return true
 end
@@ -1189,16 +1566,7 @@ function UCam.setCloneHumanoid(enabled)
     for _, clone in ipairs(C.Items) do
         if clone.model then
             local hum = clone.model:FindFirstChildOfClass("Humanoid")
-            if hum then
-                if C.DisableHumanoid then
-                    pcall(function()
-                        hum.Enabled = false
-                        hum:ChangeState(Enum.HumanoidStateType.Physics)
-                    end)
-                else
-                    pcall(function() hum.Enabled = true end)
-                end
-            end
+            disableCloneHumanoid(hum, C.DisableHumanoid)
         end
     end
     return true
@@ -1213,7 +1581,7 @@ function UCam.getCloneStats()
             parts = parts + #clone.pairs
         end
     end
-    local hz = C.UpdateHz or 30
+    local hz = C.UpdateHz or DEFAULT_UPDATE_HZ
     local writesPerTick = C._avgWrites or C._lastWrites or 0
     return {
         clones = active,
@@ -1256,17 +1624,33 @@ end
 function UCam.snapSelectedCloneToGround()
     local clone = selectedClone()
     if not clone then return false end
-    local ground = groundPointBelow(clone.anchorCF.Position, 2000)
+    local ground = groundPointBelow(clone.anchorCF.Position, 2000, 4)
     if not ground then
         UCam.notify("Clones", "No hay suelo debajo del clon.", 3)
         return false
     end
     clone.anchorCF = CFrame.new(ground + Vector3.new(0, clone.footOffset + 0.05, 0))
         * clone.anchorCF.Rotation
-    if C.Mode == MODE_FOLLOW then
+    if not clone.frozen and C.Mode == MODE_FOLLOW then
         local _, _, root = sourceCharacter(clone.source)
         clone.baseRoot = root and root.CFrame or nil
+        clone._baseRootCached = nil
+        clone._baseRootInv = nil
     end
+    syncCloneAnchor(clone)
+    return true
+end
+
+--- Sube o baja verticalmente el clon seleccionado (ajuste fino si flota o se hunde).
+function UCam.nudgeSelectedCloneY(delta)
+    local clone = selectedClone()
+    if not clone then
+        UCam.notify("Clones", "Selecciona un clon primero.", 4)
+        return false
+    end
+    local dy = tonumber(delta) or 0
+    clone.anchorCF = clone.anchorCF + Vector3.new(0, dy, 0)
+    syncCloneAnchor(clone)
     return true
 end
 
@@ -1280,6 +1664,7 @@ function UCam.rotateSelectedClone(degrees)
     clone.anchorCF = CFrame.new(pos)
         * clone.anchorCF.Rotation
         * CFrame.Angles(0, math.rad(tonumber(degrees) or 15), 0)
+    syncCloneAnchor(clone)
     return true
 end
 
@@ -1293,6 +1678,9 @@ function UCam.rebuildClonesFor(player, force)
     local rebuilt = 0
     for _, clone in ipairs(C.Items) do
         if clone.source == player then
+            if clone.frozen and C.KeepOldModel and not force then
+                continue
+            end
             local ok
             if C.KeepDesign and not force then
                 ok = rebindDesign(clone, char, root)
@@ -1416,18 +1804,51 @@ end
 --- Apagado limpio: usado por Unload().
 function UCam.stopClones()
     C.PlaceWithCursor = false
+    C._dragging = false
     UCam.clearClones(true)
 end
 
 -- ============================================================
--- COLOCAR CON CLIC IZQUIERDO
+-- MOVER CON CLIC Y ARRASTRE (MOUSE)
 -- ============================================================
 UCam.trackConnection(
     UCam.UserInputService.InputBegan:Connect(function(input, gameProcessed)
         if gameProcessed then return end
         if input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
         if not C.PlaceWithCursor then return end
+        if not selectedClone() then
+            UCam.notify("Clones", "Selecciona un clon primero.", 4)
+            return
+        end
+        C._dragging = true
+        invalidateRaycastCache()
         UCam.placeSelectedCloneAtCursor()
     end),
     "Clones:PlaceClick"
+)
+
+UCam.trackConnection(
+    UCam.UserInputService.InputChanged:Connect(function(input)
+        if not C._dragging or not C.PlaceWithCursor then return end
+        if input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
+        local clone = selectedClone()
+        if not clone then
+            C._dragging = false
+            return
+        end
+        local point = cursorWorldPoint()
+        if point then
+            positionCloneAt(clone, point)
+        end
+    end),
+    "Clones:PlaceDrag"
+)
+
+UCam.trackConnection(
+    UCam.UserInputService.InputEnded:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 then
+            C._dragging = false
+        end
+    end),
+    "Clones:PlaceRelease"
 )

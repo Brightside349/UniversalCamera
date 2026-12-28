@@ -94,7 +94,13 @@ function UCam.build_clones(Window)
     ClonesTab:CreateButton({
         Name     = "👥 Clonar jugador",
         Callback = function()
-            local placed, err = UCam.spawnClones({ player = C.SourcePlayer })
+            local placed, err = UCam.spawnClones({
+                player = C.SourcePlayer,
+                async  = true,
+                onDone = function()
+                    if refreshCloneDropdown then refreshCloneDropdown() end
+                end,
+            })
             if placed == 0 then
                 UCam.notify("Clones", err or "No se pudo clonar.", 5, { important = true })
             elseif refreshCloneDropdown then
@@ -137,7 +143,7 @@ function UCam.build_clones(Window)
     })
 
     ClonesTab:CreateToggle({
-        Name         = "🖱 Colocar con clic en el mapa",
+        Name         = "🖱 Mover con el mouse (clic / arrastrar)",
         CurrentValue = C.PlaceWithCursor,
         Callback     = function(v) UCam.setClonesPlacement(v) end,
     })
@@ -153,6 +159,22 @@ function UCam.build_clones(Window)
     ClonesTab:CreateButton({
         Name     = "⬇ Apoyar en el suelo",
         Callback = function() UCam.snapSelectedCloneToGround() end,
+    })
+    ClonesTab:CreateButton({
+        Name     = "⬆ Subir +0.5",
+        Callback = function() UCam.nudgeSelectedCloneY(0.5) end,
+    })
+    ClonesTab:CreateButton({
+        Name     = "⬇ Bajar -0.5",
+        Callback = function() UCam.nudgeSelectedCloneY(-0.5) end,
+    })
+    ClonesTab:CreateButton({
+        Name     = "⬆ Subir fino +0.1",
+        Callback = function() UCam.nudgeSelectedCloneY(0.1) end,
+    })
+    ClonesTab:CreateButton({
+        Name     = "⬇ Bajar fino -0.1",
+        Callback = function() UCam.nudgeSelectedCloneY(-0.1) end,
     })
     ClonesTab:CreateButton({
         Name     = "↺ Girar -15°",
@@ -201,14 +223,14 @@ function UCam.build_clones(Window)
     ClonesTab:CreateSection("Rendimiento")
     ClonesTab:CreateParagraph({
         Title   = "Cómo se mantienen los FPS",
-        Content = "El espejo no copia a 60 Hz: se limita a la tasa elegida, salta las partes que no cambiaron, agrupa todas las escrituras en un solo lote (BulkMoveTo) y actualiza menos a los clones lejanos. Los clones no colisionan, no se pueden rayear, no proyectan sombras si lo desactivas y su Humanoid/Animator están apagados. Aun así cada clon es un personaje completo: 40 siempre cuestan más que 10, y el resto del coste es dibujarlos.",
+        Content = "El espejo usa 60 Hz por defecto para emotes fluidos (y los clones congelados siempre reproducen a velocidad real 1.0× sin importar la tasa), salta las partes que no cambiaron, agrupa todas las escrituras en un solo lote (BulkMoveTo con FireCFrameChanged) y actualiza menos a los clones lejanos. Los clones no colisionan, no se pueden rayear, no proyectan sombras si lo desactivas y su Humanoid/Animator están apagados (EvaluateStateMachine = false). Aun así cada clon es un personaje completo: 40 siempre cuestan más que 10, y el resto del coste es dibujarlos.",
     })
 
     local rateLabels = { [60] = "Alta (60/s)", [30] = "Equilibrada (30/s)", [20] = "Rendimiento (20/s)" }
     ClonesTab:CreateDropdown({
         Name            = "Actualización del espejo",
         Options         = { "Alta (60/s)", "Equilibrada (30/s)", "Rendimiento (20/s)" },
-        CurrentOption   = { rateLabels[C.UpdateHz] or "Equilibrada (30/s)" },
+        CurrentOption   = { rateLabels[C.UpdateHz] or "Alta (60/s)" },
         MultipleOptions = false,
         Callback        = function(options)
             local value = UCam.resolveDropdownValue(options)

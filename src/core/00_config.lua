@@ -1309,10 +1309,10 @@ UCam.Clones = {
     PlaceWithCursor = false,  -- clic en el mapa coloca el clon seleccionado
     SnapToGround    = true,   -- al colocar, apoyar sobre el suelo
     ShowLabels      = false,  -- números sobre cada clon
-    -- v12.6: rendimiento. El espejo se limita a UpdateHz (no necesita 60),
-    -- se salta lo que no cambió, se agrupa con BulkMoveTo y los clones
-    -- lejanos se actualizan cada FarSkip ticks.
-    UpdateHz        = 30,     -- 60 / 30 / 20 actualizaciones por segundo
+    -- v12.6 / v14.25: rendimiento. El espejo usa 60 Hz por defecto para
+    -- mantener fluidez en emotes, se salta lo que no cambió, se agrupa con
+    -- BulkMoveTo y los clones lejanos se actualizan cada FarSkip ticks.
+    UpdateHz        = 60,     -- 60 / 30 / 20 actualizaciones por segundo
     FarDistance     = 300,    -- studs a partir de los cuales baja el detalle
     FarSkip         = 2,      -- 1 de cada N actualizaciones para clones lejanos
     CastShadows     = true,   -- proyectar sombras (desactivar sube FPS)

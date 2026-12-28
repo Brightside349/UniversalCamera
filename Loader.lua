@@ -30,7 +30,7 @@
 --   y se puede repetir a mano con: UCam._profiler.report()
 -- ============================================================
 
-local VERSION = "v14.24"
+local VERSION = "v14.25"
 local TAG = VERSION
 local REF = TAG
 
